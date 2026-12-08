@@ -230,6 +230,7 @@ html.rf-dragging iframe { pointer-events: none !important; }
   transition: background .12s, border-color .12s;
 }
 .rf-acc-btn:hover { background: rgba(127, 127, 127, .14); border-color: rgba(127, 127, 127, .55); }
+.rf-acc-btn:disabled { opacity: .55; cursor: default; }
 .rf-acc-btn:focus-visible { outline: 2px solid #ff4500; outline-offset: 2px; }
 
 .rf-skel {
@@ -282,15 +283,22 @@ html.rf-resizing-comments, html.rf-resizing-comments * { cursor: ns-resize !impo
 .rf-c-avatar { flex: none; width: var(--rf-av); height: var(--rf-av); border-radius: 50%; overflow: hidden; display: grid; place-items: center; background: hsl(var(--rf-hue, 200) 50% 42%); color: #fff; font: 700 12px/1 system-ui, sans-serif; }
 .rf-c-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 /* Names stay full-contrast; only score, time and separators are dimmed. */
-.rf-c-head > :not(.rf-c-author):not(.rf-c-op):not(.rf-c-pin):not(.rf-c-avatar) { opacity: .6; }
+.rf-c-head > :not(.rf-c-author):not(.rf-c-op):not(.rf-c-pin):not(.rf-c-mod):not(.rf-c-admin):not(.rf-c-avatar) { opacity: .6; }
 .rf-c-author { font-weight: 700; font-size: 13px; color: inherit; opacity: 1; text-decoration: none; letter-spacing: .1px; }
 .rf-c-author:hover { text-decoration: underline; }
 .rf-c-op { color: #ff4500; font-weight: 800; }
 .rf-c-pin { color: #46d160; font-weight: 700; }
+.rf-c-mod { color: #46d160; font-weight: 800; font-size: 11px; letter-spacing: .03em; }
+.rf-c-admin { color: #ff585b; font-weight: 800; font-size: 11px; letter-spacing: .03em; }
+.rf-c-flair { padding: 1px 6px; border-radius: 999px; background: rgba(127, 127, 127, .16); font-size: 11px; font-weight: 600; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rf-c-time { color: inherit; text-decoration: none; }
+.rf-c-time:hover { text-decoration: underline; }
+.rf-c-edited { font-style: italic; font-size: 11.5px; }
 .rf-c-content { margin-left: var(--rf-g); }
+.rf-c-main { position: relative; }
 .rf-c-body { position: relative; margin-top: 2px; }
-/* Line from the avatar down past the comment body... */
-.rf-c:has(> .rf-c-content > .rf-c-kids > .rf-c) > .rf-c-content > .rf-c-body::before { content: ''; position: absolute; left: var(--rf-x); top: -2px; bottom: 0; width: 2px; background: var(--rf-line); pointer-events: none; }
+/* Line from the avatar down past the comment body, reply button and any nested reply box... */
+.rf-c:has(> .rf-c-content > .rf-c-kids > .rf-c) > .rf-c-content > .rf-c-main::before { content: ''; position: absolute; left: var(--rf-x); top: -2px; bottom: 0; width: 2px; background: var(--rf-line); pointer-events: none; }
 /* ...a rounded elbow into each reply, and the line continuing only until the last reply. */
 /* Elbows belong to the parent's line, so they take the parent's colour (--rf-pline). */
 .rf-c-kids { --rf-pline: var(--rf-line); }
@@ -307,7 +315,7 @@ html.rf-thread-colors .rf-c[data-tone="4"] { --rf-line: rgba(235, 90, 140, .6); 
 .rf-c-line { position: absolute; left: calc(var(--rf-av) / 2 - 9px); top: calc(var(--rf-pt) + var(--rf-av)); bottom: 0; width: 18px; padding: 0; border: 0; background: none; cursor: pointer; z-index: 1; }
 .rf-c:not(:has(> .rf-c-content > .rf-c-kids > .rf-c)) > .rf-c-line { display: none; }
 /* Hovering the line or avatar lights up that comment's whole thread. */
-.rf-c:has(> .rf-c-line:hover, > .rf-c-head > .rf-c-avatar:hover) > .rf-c-content > .rf-c-body::before,
+.rf-c:has(> .rf-c-line:hover, > .rf-c-head > .rf-c-avatar:hover) > .rf-c-content > .rf-c-main::before,
 .rf-c:has(> .rf-c-line:hover, > .rf-c-head > .rf-c-avatar:hover) > .rf-c-content > .rf-c-kids > .rf-c::after { background: #ff4500 !important; }
 .rf-c:has(> .rf-c-line:hover, > .rf-c-head > .rf-c-avatar:hover) > .rf-c-content > .rf-c-kids > .rf-c::before { border-color: #ff4500 !important; }
 .rf-c-avatar { cursor: pointer; transition: box-shadow .12s; }
@@ -325,8 +333,44 @@ button.rf-c-more { appearance: none; background: none; border: 0; padding: 0; cu
 button.rf-c-more:disabled { cursor: progress; text-decoration: none; opacity: .5; }
 .rf-c-more:focus-visible { outline: 2px solid #ff4500; outline-offset: 2px; border-radius: 4px; }
 .rf-acc-sort { appearance: auto; color-scheme: light dark; margin: 0; padding: 0 10px; }
+.rf-acc-op.rf-on, .rf-acc-btn.rf-on { background: rgba(255, 69, 0, .14); border-color: #ff4500; color: #ff4500; }
+.rf-acc-search-wrap { position: relative; display: inline-flex; align-items: center; }
+.rf-acc-search { box-sizing: border-box; height: 32px; width: 158px; padding: 0 26px 0 12px; border: 1px solid rgba(127, 127, 127, .35); border-radius: 999px; background: transparent; color: inherit; font: 12px/1 system-ui, sans-serif; }
+.rf-acc-search:focus { outline: 2px solid #ff4500; outline-offset: 1px; border-color: transparent; }
+.rf-acc-search-clear { position: absolute; right: 6px; appearance: none; border: 0; background: none; color: inherit; opacity: .65; font: 700 14px/1 system-ui, sans-serif; width: 20px; height: 20px; border-radius: 50%; cursor: pointer; display: grid; place-items: center; padding: 0; }
+.rf-acc-search-clear[hidden] { display: none; }
+.rf-acc-search-clear:hover { opacity: 1; background: rgba(127, 127, 127, .18); }
+.rf-acc-search-clear:focus-visible { outline: 2px solid #ff4500; }
 .rf-acc-stat { margin-left: auto; font: 600 12px/1.4 system-ui, sans-serif; opacity: .65; }
+.rf-acc-mute-menu { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .rf-acc-all { margin-top: 14px; }
+.rf-acc-xpost { font-size: 12px; opacity: .75; margin-bottom: 8px !important; }
+.rf-c-media { margin: 6px 0 4px; }
+.rf-c-media img { max-width: 240px; max-height: 160px; width: auto; height: auto; border-radius: 8px; cursor: zoom-in; display: block; }
+.rf-c-media.rf-c-media-full img { max-width: 100%; max-height: 520px; cursor: zoom-out; }
+.rf-c-foot { display: flex; align-items: center; gap: 8px; margin-top: 1px; }
+.rf-c-act { appearance: none; border: 0; background: none; color: inherit; opacity: .68; font: 600 11px/1.25 system-ui, sans-serif; padding: 2px 6px; border-radius: 5px; cursor: pointer; }
+.rf-c-act:hover, .rf-c-act.rf-on { opacity: 1; background: rgba(127, 127, 127, .16); }
+.rf-c-act.rf-on { color: #ff4500; }
+.rf-c-act:focus-visible { outline: 2px solid #ff4500; outline-offset: 2px; }
+.rf-c-hidden { display: none !important; }
+.rf-c-context > .rf-c-content > .rf-c-body { opacity: .6; }
+.rf-compose { margin: 8px 0 4px; }
+.rf-compose-root { padding-bottom: 6px; border-bottom: 1px solid rgba(127, 127, 127, .2); }
+.rf-compose-input { display: block; width: 100%; box-sizing: border-box; resize: vertical; min-height: 48px; padding: 7px 10px; border-radius: 10px; border: 1px solid rgba(127, 127, 127, .35); background: rgba(127, 127, 127, .06); color: inherit; font: 13.5px/1.45 system-ui, sans-serif; }
+.rf-compose-compact { margin: 6px 0 0; }
+.rf-compose-compact .rf-compose-input { min-height: 30px; height: 30px; padding: 5px 9px; font-size: 12.5px; resize: none; }
+.rf-compose-input:focus { outline: 2px solid #ff4500; outline-offset: 1px; border-color: transparent; }
+.rf-compose-bar { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.rf-compose-compact .rf-compose-bar { display: none; }
+.rf-compose-compact:has(.rf-compose-err:not([hidden])) .rf-compose-bar { display: flex; }
+.rf-compose-compact:has(.rf-compose-err:not([hidden])) .rf-compose-input { min-height: 48px; height: auto; resize: vertical; }
+.rf-compose-submit { background: #ff4500; border-color: #ff4500; color: #fff; }
+.rf-compose-submit:hover { background: #e03d00; border-color: #e03d00; }
+.rf-compose-submit:disabled { opacity: .6; cursor: progress; }
+.rf-compose-hint { margin-left: auto; font: 11.5px/1 system-ui, sans-serif; opacity: .55; }
+.rf-compose-err { margin: 6px 0 0; font: 600 12px/1.35 system-ui, sans-serif; color: #ff585b; }
+.rf-compose-note { margin: 10px 0 4px; font: 12.5px/1.4 system-ui, sans-serif; opacity: .7; font-style: italic; }
 
 @media (prefers-reduced-motion: reduce) {
   .rf-skel { animation: none; }
@@ -344,6 +388,9 @@ article:has(> shreddit-post[data-rf-filtered]) + hr { display: none !important; 
    cursor, or playing in a floating window. */
 html.rf-dim-read shreddit-post[data-rf-read][view-context*="feed" i]:not([data-rf-open]):not([data-rf-kbd]):not(:hover):not(:focus-within):not(:has([data-rf-floating])) { opacity: .5; }
 html.rf-dim-read shreddit-post[data-rf-read] { transition: opacity .15s; }
+html.rf-hide-read shreddit-post[data-rf-read][view-context*="feed" i]:not([data-rf-open]):not([data-rf-kbd]):not(:has([data-rf-floating])),
+html.rf-hide-read article:has(> shreddit-post[data-rf-read][view-context*="feed" i]:not([data-rf-open]):not([data-rf-kbd])):not(:has([data-rf-floating])),
+html.rf-hide-read article:has(> shreddit-post[data-rf-read][view-context*="feed" i]:not([data-rf-open]):not([data-rf-kbd])):not(:has([data-rf-floating])) + hr { display: none !important; }
 
 /* ===== Keyboard navigation ===== */
 shreddit-post[data-rf-kbd] { outline: 2px solid #ff4500 !important; outline-offset: 3px; border-radius: 16px; }

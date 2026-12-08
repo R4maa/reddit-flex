@@ -228,7 +228,7 @@ window.__syTest = async () => {
     const A = computer(slow, {local: {redditFlex: RF.normalize({...start, width: 720, filterKeywords: longKw}), redditFlexRead: {t3_a: 1}, redditFlexFloat: {x: 1}}});
     let r = await A.setSync(true);
     ok('with nothing synced yet, turning on uploads this computer\'s settings', r.ok && r.result === 'uploaded' && A.synced()?.width === 720 && A.synced().filterKeywords.length === 200 && A.on(), r);
-    ok('only settings go to sync', Object.keys(A.c.stores.sync).every(k => Object.hasOwn(RF.defaults, k.slice(11)) || /^redditFlex\.filter(Keywords|Subs|Users)\.[a-z0-9]+\.\d+$/.test(k)), Object.keys(A.c.stores.sync));
+    ok('only settings go to sync', Object.keys(A.c.stores.sync).every(k => Object.hasOwn(RF.defaults, k.slice(11)) || /^redditFlex\.filter(Keywords|Subs|Users|Flairs|Domains)\.[a-z0-9]+\.\d+$/.test(k)), Object.keys(A.c.stores.sync));
     r = await A.setSync(true);
     ok('turning on twice changes nothing', r.ok && r.result === 'on');
     await A.settle(); A.c.log.length = 0;

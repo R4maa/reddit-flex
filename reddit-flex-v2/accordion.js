@@ -18,6 +18,12 @@
   let cacheMax = 60;
   const SORTS = [['confidence', 'Best'], ['top', 'Top'], ['new', 'New'], ['controversial', 'Controversial'], ['old', 'Old'], ['qa', 'Q&A']];
   const moreActions = new WeakMap(); // "load more" button -> what clicking it does
+  const composeActions = new WeakMap(); // .rf-compose form -> {submit, cancel}
+  const commentMeta = new WeakMap(); // .rf-c node -> {d, depth, ctx}
+  const COMMENT_MEDIA_HOST = /(^|\.)(redd\.it|redditmedia\.com|giphy\.com)$/i;
+  let meCache = null;
+  let listingModhash = '';
+  let lastAutoMod = s.collapseAutoMod;
 
   // ---- helpers ----------------------------------------------------------------------------
   const isElement = n => n instanceof Element;
@@ -61,6 +67,8 @@
     return node;
   }
 
+  const escapeHtml = str => String(str || '').replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
+
   function compact(n) {
     n = Number(n) || 0;
     if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}m`;
@@ -68,6 +76,7 @@
     return String(n);
   }
   function ago(utc) {
+    if (!Number.isFinite(utc)) return 'now';
     const sec = Math.max(1, Date.now() / 1000 - utc);
     for (const [size, unit] of [[31536000, 'y'], [2592000, 'mo'], [86400, 'd'], [3600, 'h'], [60, 'm']]) {
       if (sec >= size) return `${Math.floor(sec / size)}${unit}`;
@@ -175,10 +184,21 @@
     const p = redditFetch(jsonUrl(permalink, sort), {headers: {accept: 'application/json'}}, prefetch)
       .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
       .then(json => {
+        const mh = json?.[0]?.data?.modhash;
+        if (typeof mh === 'string' && mh) listingModhash = mh;
         const d = json?.[0]?.data?.children?.[0]?.data;
         if (!d) throw new Error('unexpected response');
+        const cp = !(d.selftext_html || '').trim() ? d.crosspost_parent_list?.[0] : null;
+        const crosspost = cp ? {
+          sub: cp.subreddit_name_prefixed || (cp.subreddit ? `r/${cp.subreddit}` : ''),
+          author: cp.author || '',
+          title: cp.title || '',
+          permalink: cp.permalink || '',
+          html: cp.selftext_html || '',
+        } : null;
         return {html: d.selftext_html || '', author: d.author, numComments: d.num_comments || 0,
           permalink: d.permalink || permalink, linkId: d.name || `t3_${id}`, score: d.score, upvoteRatio: d.upvote_ratio,
+          locked: !!d.locked, archived: !!d.archived, subreddit: d.subreddit || '', crosspost,
           sorts: {[sort]: json?.[1]?.data?.children || []}, full: true};
       })
       // Fall back to Reddit's own post page markup, unless we're being rate limited.
@@ -229,11 +249,90 @@
         .then(json => {
           const list = json?.[1]?.data?.children;
           if (!Array.isArray(list)) throw new Error('unexpected response');
-          return (data.sorts[sort] = list);
+          const pendingPosts = data.pendingPosted?.[sort] || [];
+          if (data.pendingPosted) delete data.pendingPosted[sort];
+          return (data.sorts[sort] = [...pendingPosts, ...list]);
         })
         .finally(() => sortPending.delete(key)));
     }
     return sortPending.get(key);
+  }
+
+  async function getSession(force = false) {
+    if (meCache && !force) return meCache;
+    const r = await redditFetch(new URL('/api/me.json', location.origin), {headers: {accept: 'application/json'}});
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const json = await r.json();
+    const u = json?.data || json?.json?.data || {};
+    const modhash = u.modhash || listingModhash || '';
+    const name = u.name || '';
+    const fullname = u.id ? (u.id.startsWith('t2_') ? u.id : `t2_${u.id}`) : '';
+    meCache = {modhash, name, fullname, loggedIn: !!(name && modhash)};
+    return meCache;
+  }
+
+  async function postComment(thingId, text, retried = false) {
+    let me;
+    try { me = await getSession(retried); }
+    catch (err) {
+      if (err instanceof RateLimited) return {ok: false, error: 'Reddit is limiting requests · try again shortly'};
+      return {ok: false, error: err?.message || 'Could not reach Reddit'};
+    }
+    if (!me.loggedIn) return {ok: false, error: 'Log in to Reddit to post a comment.'};
+    const body = new URLSearchParams({api_type: 'json', raw_json: '1', thing_id: thingId, text, uh: me.modhash});
+    let r;
+    try {
+      r = await redditFetch(new URL('/api/comment?raw_json=1', location.origin), {
+        method: 'POST',
+        headers: {'content-type': 'application/x-www-form-urlencoded', 'x-modhash': me.modhash, accept: 'application/json'},
+        body: body.toString(),
+      });
+    } catch (err) {
+      if (err instanceof RateLimited) return {ok: false, error: 'Reddit is limiting requests · try again shortly'};
+      return {ok: false, error: err?.message || 'Could not post comment.'};
+    }
+    if (r.status === 403 && !retried) {
+      meCache = null;
+      return postComment(thingId, text, true);
+    }
+    if (!r.ok) return {ok: false, error: `Could not post comment (HTTP ${r.status})`};
+    const json = await r.json();
+    const errors = json?.json?.errors;
+    if (Array.isArray(errors) && errors.length) {
+      return {ok: false, error: errors[0][1] || errors[0][0] || 'Could not post comment.'};
+    }
+    const thing = json?.json?.data?.things?.[0];
+    const raw = thing?.kind === 't1' && thing.data ? thing.data : null;
+    const rawId = raw?.id || raw?.name || `tmp_${Date.now()}`;
+    const id = String(rawId).replace(/^t1_/, '');
+    const name = raw?.name || (String(rawId).startsWith('t1_') ? String(rawId) : `t1_${id}`);
+    const rawUtc = raw?.created_utc != null && raw.created_utc !== '' ? Number(raw.created_utc) : NaN;
+    const createdUtc = Number.isFinite(rawUtc) && rawUtc > 0 ? rawUtc : Math.floor(Date.now() / 1000);
+    const rawScore = raw?.score != null && raw.score !== '' ? Number(raw.score) : NaN;
+    const score = Number.isFinite(rawScore) ? rawScore : 1;
+    let bodyHtml = raw?.body_html || raw?.contentHTML || '';
+    if (typeof bodyHtml === 'string' && /^\s*&lt;div\b/i.test(bodyHtml)) {
+      bodyHtml = new DOMParser().parseFromString(bodyHtml, 'text/html').documentElement.textContent || '';
+    }
+    if (!bodyHtml) bodyHtml = `<div class="md"><p>${escapeHtml(text).replace(/\r?\n/g, '<br>')}</p></div>`;
+    return {
+      ok: true,
+      comment: {
+        kind: 't1',
+        data: {
+          ...(raw || {}),
+          id,
+          name,
+          author: raw?.author || me.name,
+          author_fullname: raw?.author_fullname || me.fullname,
+          score,
+          created_utc: createdUtc,
+          body_html: bodyHtml,
+          permalink: raw?.permalink || '',
+          replies: raw?.replies || '',
+        },
+      },
+    };
   }
 
   // "N more replies": fetch the hidden comments and rebuild their tree from parent_id.
@@ -261,12 +360,29 @@
   function renderBody(panel, data, post) {
     let body = el('div', {class: 'rf-acc-body rf-md'});
     if (data.html.trim()) body.append(sanitize(data.html));
+    else if (data.crosspost?.html?.trim()) {
+      const xpLink = data.crosspost.permalink
+        ? el('a', {href: new URL(data.crosspost.permalink, location.origin).href}, data.crosspost.sub || 'original post')
+        : (data.crosspost.sub || 'original post');
+      body.append(
+        el('p', {class: 'rf-acc-xpost'}, 'Crossposted from ', xpLink, data.crosspost.author ? ` by u/${data.crosspost.author}` : ''),
+        sanitize(data.crosspost.html));
+    }
     else if (isTextPost(post)) body.append(el('p', {class: 'rf-acc-empty'}, 'This post has no body text.'));
     else body = null; // media/link posts already show their content in the card
+    const sub = data.subreddit || (post.getAttribute('subreddit-prefixed-name') || '').replace(/^r\//i, '');
+    const canMute = !!(sub || (data.author && data.author !== '[deleted]'));
+    const readApi = globalThis.RedditFlexRead;
+    const isRead = !!(s.enabled && s.markRead && readApi?.isRead(post));
     const actions = el('div', {class: 'rf-acc-actions'},
-      data.numComments ? el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'comments'}, `💬 ${compact(data.numComments)} comments`) : null,
+      (data.numComments || (data.full && !data.locked && !data.archived))
+        ? el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'comments'}, data.numComments ? `💬 ${compact(data.numComments)} comments` : '💬 Comment')
+        : null,
       el('a', {class: 'rf-acc-btn', href: new URL(data.permalink, location.origin).href, 'data-rf': 'thread'}, 'Open thread ↗'),
       el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'collapse'}, 'Collapse ▴'),
+      canMute ? el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'quick-mute', 'aria-expanded': 'false', title: 'Quick-filter this subreddit or author'}, 'Mute…') : null,
+      isRead ? el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'mark-unread'}, 'Mark unread') : null,
+      (s.enabled && s.markRead) ? el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'mark-above'}, 'Mark above read') : null,
       Number.isFinite(data.upvoteRatio) ? el('span', {class: 'rf-acc-stat', title: 'Score · share of votes that are upvotes'},
         `▲ ${compact(data.score)} · ${Math.round(data.upvoteRatio * 100)}% upvoted`) : null);
     panel.replaceChildren(...[body, actions].filter(Boolean));
@@ -321,6 +437,110 @@
     for (const n of nodes) { const url = avatarCache.get(n.dataset.uid); if (url && !n.querySelector('img')) setAvatar(n, url); }
   }
 
+  function renderCommentMedia(body, meta) {
+    if (!meta || typeof meta !== 'object') return;
+    for (const [id, item] of Object.entries(meta)) {
+      if (item?.status && item.status !== 'valid') continue;
+      const raw = String(item?.s?.gif || item?.s?.u || item?.p?.at(-1)?.u || '').replace(/&amp;/g, '&');
+      if (!raw) continue;
+      let url;
+      try {
+        url = new URL(raw);
+        if (url.protocol !== 'https:' || !COMMENT_MEDIA_HOST.test(url.hostname)) continue;
+      } catch { continue; }
+      const img = el('img', {
+        src: url.href,
+        alt: item?.e === 'AnimatedImage' ? 'GIF' : 'Image',
+        loading: 'lazy',
+        decoding: 'async',
+        referrerpolicy: 'no-referrer',
+        'data-rf': 'zoom-media',
+      });
+      const fig = el('figure', {class: 'rf-c-media'}, img);
+      const link = [...body.querySelectorAll('a[href]')].find(a => {
+        const h = a.getAttribute('href') || '';
+        return h.includes(id) || h.replace(/&amp;/g, '&') === raw;
+      });
+      if (link) link.replaceWith(fig);
+      else body.append(fig);
+    }
+  }
+
+  function makeComposer({placeholder, submitLabel, onSubmit, onCancel, root = false}) {
+    const hintText = /Mac|iPhone|iPad|iPod/i.test(globalThis.navigator?.platform || '') ? 'Cmd+Enter to submit' : 'Ctrl+Enter to submit';
+    const textarea = el('textarea', {class: 'rf-compose-input', rows: root ? '2' : '3', placeholder, 'aria-label': placeholder});
+    const submitBtn = el('button', {type: 'submit', class: 'rf-acc-btn rf-compose-submit', 'data-rf': 'compose-submit'}, submitLabel);
+    const cancelBtn = el('button', {type: 'button', class: 'rf-acc-btn rf-compose-cancel', 'data-rf': 'compose-cancel'}, 'Cancel');
+    const hint = el('span', {class: 'rf-compose-hint'}, hintText);
+    const bar = el('div', {class: 'rf-compose-bar'}, submitBtn, cancelBtn, hint);
+    const errEl = el('p', {class: 'rf-compose-err', role: 'alert', hidden: true});
+    const form = el('form', {class: `rf-compose ${root ? 'rf-compose-root rf-compose-compact' : 'rf-compose-reply'}`}, textarea, bar, errEl);
+
+    const showErr = msg => {
+      if (root) form.classList.remove('rf-compose-compact');
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    };
+    const clearErr = () => { errEl.textContent = ''; errEl.hidden = true; };
+    const cancel = () => {
+      clearErr();
+      if (root) {
+        textarea.value = '';
+        textarea.blur();
+        form.classList.add('rf-compose-compact');
+      } else {
+        onCancel?.();
+      }
+    };
+    const submit = async () => {
+      const text = textarea.value.trim();
+      if (!text) { showErr('Write a comment first.'); textarea.focus(); return; }
+      if (submitBtn.disabled) return;
+      clearErr();
+      if (root) form.classList.remove('rf-compose-compact');
+      textarea.disabled = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Posting…';
+      try {
+        const res = await onSubmit(text);
+        if (res?.ok) {
+          textarea.value = '';
+          if (root) form.classList.add('rf-compose-compact');
+        } else {
+          showErr(res?.error || 'Could not post comment.');
+        }
+      } catch (e) {
+        showErr(e?.message || 'Could not post comment.');
+      } finally {
+        textarea.disabled = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = submitLabel;
+        if (root && textarea.value.trim()) form.classList.remove('rf-compose-compact');
+      }
+    };
+
+    textarea.addEventListener('focus', () => { if (root) form.classList.remove('rf-compose-compact'); });
+    textarea.addEventListener('input', () => {
+      clearErr();
+      if (root && textarea.value.trim()) form.classList.remove('rf-compose-compact');
+    });
+    const untrusted = e => /^https?:$/.test(location.protocol) && !e.isTrusted;
+    form.addEventListener('keydown', e => {
+      if (e.target === textarea && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        if (untrusted(e)) return;
+        e.preventDefault(); e.stopPropagation(); submit();
+      } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+    });
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      if (untrusted(e)) return;
+      submit();
+    });
+    composeActions.set(form, {submit, cancel, untrusted});
+    if (!root) setTimeout(() => textarea.focus(), 0);
+    return form;
+  }
+
   // ctx: {data, post}. Replies deeper than 4 levels link to the thread instead.
   function renderComment(c, depth, ctx) {
     const {data} = ctx, permalink = data.permalink;
@@ -345,26 +565,40 @@
     const author = d.author === '[deleted]'
       ? el('span', {class: 'rf-c-author'}, '[deleted]')
       : el('a', {class: 'rf-c-author', href: `/user/${encodeURIComponent(d.author)}/`}, d.author);
+    const createdUtc = d.created_utc != null && d.created_utc !== '' ? Number(d.created_utc) : NaN;
+    const hasTime = Number.isFinite(createdUtc) && createdUtc > 0;
+    const timeEl = el('time', {datetime: hasTime ? new Date(createdUtc * 1000).toISOString() : null}, hasTime ? ago(createdUtc) : 'now');
+    const timeNode = d.permalink ? el('a', {class: 'rf-c-time', href: new URL(d.permalink, location.origin).href, title: 'Permalink to comment'}, timeEl) : timeEl;
+    const flair = d.author_flair_text && String(d.author_flair_text).trim();
     const head = el('div', {class: 'rf-c-head', 'data-rf': 'comment-head'},
       avatar(d.author, d.author_fullname),
       author,
       d.author === data.author ? el('span', {class: 'rf-c-op'}, 'OP') : null,
+      d.distinguished === 'moderator' ? el('span', {class: 'rf-c-mod'}, 'MOD') : null,
+      d.distinguished === 'admin' ? el('span', {class: 'rf-c-admin'}, 'ADMIN') : null,
+      flair ? el('span', {class: 'rf-c-flair'}, flair) : null,
       d.stickied ? el('span', {class: 'rf-c-pin'}, 'pinned') : null,
       el('span', {}, '·'),
       el('span', {}, `▲ ${d.score_hidden ? '•' : compact(d.score)}`),
       el('span', {}, '·'),
-      el('time', {datetime: new Date(d.created_utc * 1000).toISOString()}, ago(d.created_utc)),
+      timeNode,
+      d.edited ? el('span', {class: 'rf-c-edited', title: typeof d.edited === 'number' && Number.isFinite(d.edited) ? `Edited ${new Date(d.edited * 1000).toLocaleString()}` : 'Edited'}, '(edited)') : null,
       el('span', {class: 'rf-c-count', 'data-rf': 'toggle-comment'}));
     const body = el('div', {class: 'rf-c-body rf-md'});
     body.append(sanitize(d.body_html || ''));
+    renderCommentMedia(body, d.media_metadata);
+    const canReply = data.full && !data.locked && !data.archived && d.author !== '[deleted]' && d.name;
+    const foot = canReply ? el('div', {class: 'rf-c-foot'}, el('button', {type: 'button', class: 'rf-c-act', 'data-rf': 'reply', 'aria-expanded': 'false'}, 'Reply')) : null;
+    const main = el('div', {class: 'rf-c-main'}, body, foot);
     const kids = el('div', {class: 'rf-c-kids'});
     const replies = d.replies?.data?.children || [];
     if (depth < 4) for (const r of replies) { const n = renderComment(r, depth + 1, ctx); if (n) kids.append(n); }
     else if (replies.length) kids.append(el('div', {class: 'rf-c rf-c-moreitem'}, el('a', {class: 'rf-c-more', href: new URL(d.permalink, location.origin).href}, 'Continue thread →')));
     // data-tone colours the thread lines by depth (cycling) when that option is on.
-    const node = el('div', {class: 'rf-c', 'data-depth': depth, 'data-tone': depth % 5, 'data-author': d.author},
+    const node = el('div', {class: 'rf-c', 'data-depth': depth, 'data-tone': depth % 5, 'data-author': d.author, 'data-rf-own': c._own ? '1' : null},
       el('button', {type: 'button', class: 'rf-c-line', 'data-rf': 'toggle-comment', 'aria-label': 'Collapse thread', title: 'Collapse thread'}),
-      head, el('div', {class: 'rf-c-content'}, body, kids.childElementCount ? kids : null));
+      head, el('div', {class: 'rf-c-content'}, main, kids.childElementCount ? kids : null));
+    commentMeta.set(node, {d, depth, ctx});
     recount(node);
     const filtered = filter.comment({text: body.textContent, author: d.author});
     if (filtered) node.dataset.rfFiltered = filtered;
@@ -395,6 +629,7 @@
       const box = item.closest('.rf-acc-comments'), parent = item.parentElement;
       item.replaceWith(...nodes);
       for (let c = parent?.closest('.rf-c'); c; c = c.parentElement?.closest('.rf-c')) recount(c);
+      applyCommentFilter(ctx.post);
       if (box) loadAvatars(box);
     } catch (err) {
       if (!item.isConnected) return;
@@ -416,12 +651,103 @@
     add(item);
   }
 
+  function applyCommentFilter(post) {
+    const st = open.get(post), data = resolved.get(postIdOf(post));
+    const wrap = st?.panel.querySelector('.rf-acc-comments');
+    if (!st || !data || !wrap) return;
+    wrap.querySelector('.rf-acc-nomatch')?.remove();
+    wrap.querySelector('.rf-acc-filter-note')?.remove();
+    const nodes = [...wrap.querySelectorAll('.rf-c:not(.rf-c-moreitem)')];
+    const moreNodes = [...wrap.querySelectorAll('.rf-c-moreitem')];
+    const active = !!(st.opOnly || st.query);
+    const clr = st.panel.querySelector('[data-rf="clear-search"]');
+    if (clr) clr.hidden = !st.query;
+    if (!active) {
+      for (const c of nodes) c.classList.remove('rf-c-hidden', 'rf-c-context');
+      for (const m of moreNodes) m.classList.remove('rf-c-hidden');
+      return;
+    }
+    const matches = new Set();
+    for (const c of nodes) {
+      if (c.dataset.rfOwn === '1') { matches.add(c); continue; }
+      const authorOk = !st.opOnly || c.dataset.author === data.author;
+      const bodyText = c.querySelector(':scope > .rf-c-content .rf-c-body')?.textContent || '';
+      const queryOk = !st.query || bodyText.toLowerCase().includes(st.query) || (c.dataset.author || '').toLowerCase().includes(st.query);
+      if (authorOk && queryOk) matches.add(c);
+    }
+    const keep = new Set(matches);
+    for (const c of matches) {
+      for (let p = c.parentElement?.closest('.rf-c'); p; p = p.parentElement?.closest('.rf-c')) {
+        keep.add(p);
+        if (p.classList.contains('rf-collapsed')) setCollapsed(p, false);
+      }
+    }
+    for (const c of nodes) {
+      const kept = keep.has(c);
+      c.classList.toggle('rf-c-hidden', !kept);
+      c.classList.toggle('rf-c-context', kept && !matches.has(c));
+    }
+    for (const m of moreNodes) m.classList.add('rf-c-hidden');
+    if (!matches.size) {
+      const msg = el('p', {class: 'rf-acc-empty rf-acc-nomatch'}, 'No matching comments in loaded replies.');
+      const root = wrap.querySelector(':scope > .rf-compose-root');
+      if (root) root.after(msg);
+      else wrap.prepend(msg);
+    } else if (moreNodes.length) {
+      const note = el('p', {class: 'rf-acc-empty rf-acc-filter-note'}, `${matches.size} ${matches.size === 1 ? 'match' : 'matches'} in loaded comments.`);
+      const root = wrap.querySelector(':scope > .rf-compose-root');
+      if (root) root.after(note);
+      else wrap.prepend(note);
+    }
+  }
+
   function renderList(wrap, list, post) {
-    const data = resolved.get(postIdOf(post));
+    const st = open.get(post), data = resolved.get(postIdOf(post));
     wrap.replaceChildren();
+    let rootComposer = null;
+    if (data.locked || data.archived) {
+      wrap.append(el('p', {class: 'rf-compose-note'}, data.locked
+        ? 'This thread is locked — new comments cannot be posted.'
+        : 'This thread is archived — new comments cannot be posted.'));
+    } else if (data.full) {
+      rootComposer = makeComposer({
+        root: true,
+        placeholder: 'Add a comment…',
+        submitLabel: 'Comment',
+        onSubmit: async text => {
+          const targetSort = st?.sort || s.commentSort;
+          const res = await postComment(data.linkId, text);
+          if (!res.ok) return res;
+          if (!res.comment.data.permalink && data.permalink && res.comment.data.id && !res.comment.data.id.startsWith('tmp_')) {
+            res.comment.data.permalink = `${data.permalink.replace(/\/?$/, '/')}${res.comment.data.id}/`;
+          }
+          res.comment._own = true;
+          if (Array.isArray(data.sorts[targetSort])) data.sorts[targetSort].unshift(res.comment);
+          else {
+            data.pendingPosted ||= {};
+            (data.pendingPosted[targetSort] ||= []).unshift(res.comment);
+          }
+          data.numComments = (data.numComments || 0) + 1;
+          if ((st?.sort || s.commentSort) !== targetSort || !wrap.isConnected || wrap.querySelector('.rf-acc-skel')) return res;
+          wrap.querySelector('.rf-acc-empty:not(.rf-acc-nomatch)')?.remove();
+          const allLink = wrap.querySelector(':scope > .rf-acc-all');
+          if (allLink) allLink.textContent = `Open the full thread (${compact(data.numComments)}) ↗`;
+          const rendered = renderComment(res.comment, 0, {data, post});
+          if (rendered) {
+            if (rootComposer?.isConnected) rootComposer.after(rendered);
+            else wrap.prepend(rendered);
+            applyCommentFilter(post);
+            loadAvatars(wrap);
+          }
+          return res;
+        },
+      });
+      wrap.append(rootComposer);
+    }
     if (!list.some(c => c.kind === 't1')) { wrap.append(el('p', {class: 'rf-acc-empty'}, 'No comments yet.')); return; }
     wrap.append(el('a', {class: 'rf-acc-btn rf-acc-all', href: new URL(data.permalink, location.origin).href}, `Open the full thread (${compact(data.numComments)}) ↗`));
     appendTopLevel(wrap, list.filter(c => c.kind === 't1'), list.filter(c => c.kind !== 't1'), 0, {data, post});
+    applyCommentFilter(post);
     loadAvatars(wrap);
   }
 
@@ -463,7 +789,11 @@
       else wrap.append(el('a', {class: 'rf-c-more', href: new URL(data.permalink, location.origin).href}, 'Open the thread to read comments →'));
       st.panel.querySelector('[data-rf="comments"]')?.replaceWith(
         el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'hide-comments'}, 'Hide comments'),
-        data.full ? sortSelect(st.sort) : '');
+        data.full ? sortSelect(st.sort) : '',
+        data.full ? el('button', {type: 'button', class: `rf-acc-btn rf-acc-op${st.opOnly ? ' rf-on' : ''}`, 'data-rf': 'op-only', 'aria-pressed': String(!!st.opOnly), title: 'Show only OP’s comments'}, 'OP only') : '',
+        data.full ? el('span', {class: 'rf-acc-search-wrap'},
+          el('input', {type: 'text', class: 'rf-acc-search', 'data-rf': 'comment-search', placeholder: 'Filter comments…', 'aria-label': 'Filter comments', value: st.query || ''}),
+          el('button', {type: 'button', class: 'rf-acc-search-clear', 'data-rf': 'clear-search', 'aria-label': 'Clear comment filter', title: 'Clear filter', hidden: !st.query}, '×')) : '');
     });
   }
 
@@ -505,13 +835,25 @@
     const st = open.get(post);
     if (!st) return;
     st.comments = false;
+    st.opOnly = false;
+    st.query = '';
     const data = resolved.get(postIdOf(post));
     morph(st.panel, true, () => {
       st.panel.querySelector('.rf-acc-comments')?.remove();
       st.panel.querySelector('.rf-acc-grip')?.remove();
       st.panel.querySelector('.rf-acc-sort')?.remove();
-      st.panel.querySelector('[data-rf="hide-comments"]')?.replaceWith(
-        el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'comments'}, `💬 ${compact(data?.numComments)} comments`));
+      st.panel.querySelector('.rf-acc-op')?.remove();
+      st.panel.querySelector('.rf-acc-search-wrap')?.remove();
+      st.panel.querySelector('.rf-acc-search')?.remove();
+      const hideBtn = st.panel.querySelector('[data-rf="hide-comments"]');
+      if (hideBtn) {
+        if (data?.numComments || (data?.full && !data?.locked && !data?.archived)) {
+          hideBtn.replaceWith(el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'comments'},
+            data.numComments ? `💬 ${compact(data.numComments)} comments` : '💬 Comment'));
+        } else {
+          hideBtn.remove();
+        }
+      }
     });
   }
 
@@ -540,6 +882,9 @@
   function expand(post, withComments) {
     const id = postIdOf(post);
     if (!id || !post.getAttribute('permalink')) return false;
+    if (s.singleAccordion) {
+      for (const p of [...open.keys()]) if (p !== post) collapse(p);
+    }
     const text = isTextPost(post);
     if (!text) withComments = true;
     const snippet = text ? post.querySelector(':scope > [slot="text-body"]:not(.rf-acc)') : null;
@@ -555,7 +900,7 @@
       panel.classList.add('rf-acc-outside');
       post.after(panel);
     }
-    open.set(post, {panel, snippet, h0, comments: !!withComments, sort: s.commentSort});
+    open.set(post, {panel, snippet, h0, comments: !!withComments, sort: s.commentSort, opOnly: false, query: ''});
     post.setAttribute('data-rf-open', '');
     if (snippet) snippet.style.setProperty('display', 'none', 'important');
 
@@ -643,8 +988,141 @@
     const action = path.find(n => isElement(n) && n.dataset?.rf)?.dataset.rf;
     if (!post || !action) return;
     if (action === 'collapse') collapse(post);
+    else if (action === 'quick-mute') {
+      const btn = path.find(n => isElement(n) && n.dataset?.rf === 'quick-mute');
+      const existing = panel.querySelector('.rf-acc-mute-menu');
+      if (existing) {
+        existing.remove();
+        btn?.classList.remove('rf-on');
+        btn?.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      const data = resolved.get(postIdOf(post));
+      const sub = data?.subreddit || (post.getAttribute('subreddit-prefixed-name') || '').replace(/^r\//i, '');
+      const author = data?.author || post.getAttribute('author') || '';
+      const menu = el('span', {class: 'rf-acc-mute-menu'},
+        sub ? el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'mute-sub'}, `Mute r/${sub}`) : null,
+        author && author !== '[deleted]' ? el('button', {type: 'button', class: 'rf-acc-btn', 'data-rf': 'mute-user'}, `Mute u/${author}`) : null);
+      btn?.classList.add('rf-on');
+      btn?.setAttribute('aria-expanded', 'true');
+      btn?.after(menu);
+    } else if (action === 'clear-search') {
+      const st = open.get(post);
+      const inp = panel.querySelector('.rf-acc-search');
+      if (st && inp) { inp.value = ''; st.query = ''; applyCommentFilter(post); inp.focus(); }
+    } else if (action === 'mute-sub' || action === 'mute-user') {
+      const muteBtn = path.find(n => isElement(n) && n.dataset?.rf === action);
+      const data = resolved.get(postIdOf(post));
+      const sub = data?.subreddit || (post.getAttribute('subreddit-prefixed-name') || '').replace(/^r\//i, '');
+      const author = data?.author || post.getAttribute('author') || '';
+      const entry = action === 'mute-sub' ? `r/${sub}` : `u/${author}`;
+      if (muteBtn && !muteBtn.dataset.armed) {
+        muteBtn.dataset.armed = '1';
+        const orig = muteBtn.textContent;
+        muteBtn.textContent = `Confirm mute ${entry}?`;
+        muteBtn.classList.add('rf-on');
+        setTimeout(() => {
+          if (!muteBtn.isConnected || !muteBtn.dataset.armed) return;
+          delete muteBtn.dataset.armed;
+          muteBtn.textContent = orig;
+          muteBtn.classList.remove('rf-on');
+        }, 3000);
+        return;
+      }
+      const key = action === 'mute-sub' ? 'filterSubs' : 'filterUsers';
+      if ((action === 'mute-sub' && sub) || (action === 'mute-user' && author && author !== '[deleted]')) {
+        const list = s[key] || [];
+        if (!list.some(x => x.toLowerCase() === entry.toLowerCase())) {
+          s = {...s, [key]: [...list, entry]};
+          RF.save(s);
+        }
+      }
+      collapse(post);
+    } else if (action === 'mark-unread') {
+      const btn = path.find(n => isElement(n) && n.dataset?.rf === 'mark-unread');
+      globalThis.RedditFlexRead?.unmark(post);
+      if (btn) { btn.textContent = 'Marked unread'; btn.disabled = true; }
+    } else if (action === 'mark-above') {
+      const btn = path.find(n => isElement(n) && n.dataset?.rf === 'mark-above');
+      globalThis.RedditFlexRead?.markAbove(post);
+      if (btn) { btn.textContent = 'Marked above ✓'; btn.disabled = true; }
+    }
     else if (action === 'comments') showComments(post);
     else if (action === 'hide-comments') hideComments(post);
+    else if (action === 'op-only') {
+      const st = open.get(post), btn = path.find(n => isElement(n) && n.dataset?.rf === 'op-only');
+      if (!st || !btn) return;
+      st.opOnly = !st.opOnly;
+      btn.classList.toggle('rf-on', st.opOnly);
+      btn.setAttribute('aria-pressed', String(st.opOnly));
+      applyCommentFilter(post);
+    } else if (action === 'zoom-media') {
+      path.find(n => isElement(n) && n.classList.contains('rf-c-media'))?.classList.toggle('rf-c-media-full');
+    } else if (action === 'compose-submit') {
+      e.preventDefault();
+      const form = path.find(n => isElement(n) && n.classList.contains('rf-compose'));
+      const act = composeActions.get(form);
+      if (act && !act.untrusted(e)) act.submit();
+    } else if (action === 'compose-cancel') {
+      const form = path.find(n => isElement(n) && n.classList.contains('rf-compose'));
+      composeActions.get(form)?.cancel();
+    } else if (action === 'reply') {
+      const c = path.find(n => isElement(n) && n.classList.contains('rf-c'));
+      const meta = c && commentMeta.get(c);
+      if (!meta) return;
+      const content = c.querySelector(':scope > .rf-c-content');
+      const main = content?.querySelector(':scope > .rf-c-main');
+      const replyBtn = main?.querySelector('.rf-c-act[data-rf="reply"]');
+      const existing = main?.querySelector(':scope > .rf-compose-reply');
+      if (existing) {
+        existing.remove();
+        replyBtn?.classList.remove('rf-on');
+        replyBtn?.setAttribute('aria-expanded', 'false');
+        replyBtn?.focus({preventScroll: true});
+        return;
+      }
+      const foot = main?.querySelector(':scope > .rf-c-foot');
+      if (!foot) return;
+      const form = makeComposer({
+        placeholder: `Reply to ${meta.d.author}…`,
+        submitLabel: 'Reply',
+        onCancel: () => {
+          form.remove();
+          replyBtn?.classList.remove('rf-on');
+          replyBtn?.setAttribute('aria-expanded', 'false');
+          replyBtn?.focus({preventScroll: true});
+        },
+        onSubmit: async text => {
+          const res = await postComment(meta.d.name, text);
+          if (!res.ok) return res;
+          if (!res.comment.data.permalink && meta.ctx.data.permalink && res.comment.data.id && !res.comment.data.id.startsWith('tmp_')) {
+            res.comment.data.permalink = `${meta.ctx.data.permalink.replace(/\/?$/, '/')}${res.comment.data.id}/`;
+          }
+          res.comment._own = true;
+          if (!meta.d.replies || typeof meta.d.replies !== 'object') meta.d.replies = {data: {children: []}};
+          if (!Array.isArray(meta.d.replies.data?.children)) meta.d.replies.data = {children: []};
+          meta.d.replies.data.children.unshift(res.comment);
+          meta.ctx.data.numComments = (meta.ctx.data.numComments || 0) + 1;
+          const wrap = c.closest('.rf-acc-comments');
+          const allLink = wrap?.querySelector(':scope > .rf-acc-all');
+          if (allLink) allLink.textContent = `Open the full thread (${compact(meta.ctx.data.numComments)}) ↗`;
+          let kids = content.querySelector(':scope > .rf-c-kids');
+          if (!kids) { kids = el('div', {class: 'rf-c-kids'}); content.append(kids); }
+          const rendered = renderComment(res.comment, meta.depth + 1, meta.ctx);
+          if (rendered) kids.prepend(rendered);
+          for (let p = c; p; p = p.parentElement?.closest('.rf-c')) recount(p);
+          form.remove();
+          replyBtn?.classList.remove('rf-on');
+          replyBtn?.setAttribute('aria-expanded', 'false');
+          applyCommentFilter(meta.ctx.post);
+          if (wrap) loadAvatars(wrap);
+          return res;
+        },
+      });
+      replyBtn?.classList.add('rf-on');
+      replyBtn?.setAttribute('aria-expanded', 'true');
+      foot.after(form);
+    }
     else if (action === 'more') moreActions.get(path.find(n => isElement(n) && n.dataset?.rf === 'more'))?.();
     else if (action === 'toggle-comment' || action === 'comment-head') {
       const sel = getSelection();
@@ -695,6 +1173,19 @@
     RF.save(s);
     wrap.scrollTop = 0;
     fillComments(post, wrap);
+  }, true);
+
+  addEventListener('input', e => {
+    const inp = e.composedPath()[0];
+    if (!isElement(inp) || !inp.classList.contains('rf-acc-search')) return;
+    const post = [...open.keys()].find(p => open.get(p).panel.contains(inp));
+    const st = post && open.get(post);
+    if (!st) return;
+    clearTimeout(st.searchTimer);
+    st.searchTimer = setTimeout(() => {
+      st.query = inp.value.trim().toLowerCase();
+      applyCommentFilter(post);
+    }, 80);
   }, true);
 
   // Drag the grip under a comment box to set how tall comment boxes are (remembered).
@@ -770,7 +1261,7 @@
   function refilter() {
     for (const {panel} of open.values()) {
       for (const c of panel.querySelectorAll('.rf-c:not(.rf-c-moreitem)')) {
-        const reason = filter.comment({text: c.querySelector(':scope > .rf-c-content > .rf-c-body')?.textContent || '', author: c.dataset.author});
+        const reason = filter.comment({text: c.querySelector(':scope > .rf-c-content .rf-c-body')?.textContent || '', author: c.dataset.author});
         const was = c.dataset.rfFiltered;
         if (reason && !was) { c.dataset.rfFiltered = reason; setCollapsed(c, true); }
         else if (!reason && was) {
@@ -781,10 +1272,19 @@
     }
   }
 
+  function updateAutoMod() {
+    for (const {panel} of open.values()) {
+      for (const c of panel.querySelectorAll('.rf-c[data-author="AutoModerator"]:not([data-rf-filtered])')) {
+        setCollapsed(c, s.collapseAutoMod);
+      }
+    }
+  }
+
   RF.subscribe(next => {
     s = next;
     const key = RF.filterKey(s);
     if (key !== filterKey) { filterKey = key; filter = RF.makeFilter(s); refilter(); }
+    if (s.collapseAutoMod !== lastAutoMod) { lastAutoMod = s.collapseAutoMod; updateAutoMod(); }
     setBoxHeight(s.commentsHeight);
     html.classList.toggle('rf-thread-colors', s.enabled && s.threadColors);
     if (!s.enabled || !s.accordion) collapseAll();

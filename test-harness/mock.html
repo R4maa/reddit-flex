@@ -54,7 +54,8 @@
   // Fake rate limiting: set __rate.remaining / __rate.force429 from tests; requests are logged.
   window.__rate = {remaining: 100, reset: 300, force429: false};
   window.__fetches = [];
-  window.fetch = async (url) => {
+  window.__commentPosts = [];
+  window.fetch = async (url, init) => {
     window.__fetches.push(String(url));
     await new Promise(r => setTimeout(r, 250));
     const rl = {'x-ratelimit-remaining': String(window.__rate.remaining), 'x-ratelimit-reset': String(window.__rate.reset)};
@@ -63,6 +64,25 @@
     const u = new URL(String(url), 'https://www.reddit.com');
     const t = Date.now() / 1000;
     const c = (id, author, body, replies = [], score = 5, extra = {}) => ({kind: 't1', data: {id, name: 't1_' + id, author, author_fullname: 't2_' + author, score, created_utc: t - 3600, body_html: '<div class="md"><p>' + body + '</p></div>', permalink: '/c/' + id + '/', replies: replies.length ? {data: {children: replies}} : '', ...extra}});
+    if (u.pathname === '/api/me.json') {
+      return new Response(JSON.stringify({data: window.__mockLoggedOut ? {} : {name: 'test_user', id: 'tu1', modhash: 'mh_test_123'}}), {status: 200, headers: {'content-type': 'application/json', ...rl}});
+    }
+    if (u.pathname === '/api/comment') {
+      window.__commentPosts.push({url: String(url), method: init?.method || 'GET', body: String(init?.body || ''), headers: init?.headers || {}});
+      if (window.__mockCommentError) {
+        return new Response(JSON.stringify({json: {errors: [['ERR', window.__mockCommentError, '']]}}), {status: 200, headers: {'content-type': 'application/json', ...rl}});
+      }
+      const params = new URLSearchParams(String(init?.body || ''));
+      if (window.__mockWebComment) {
+        const text = params.get('text') || '';
+        const id = 't1_web_' + window.__commentPosts.length;
+        const escaped = text.replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
+        const webThing = {kind: 't1', data: {id, parent: params.get('thing_id') || '', link: 't3_abc123', contentHTML: `&lt;div class=&quot;md&quot;&gt;&lt;p&gt;${escaped}&lt;/p&gt;&lt;/div&gt;`, contentText: text, replies: ''}};
+        return new Response(JSON.stringify({json: {errors: [], data: {things: [webThing]}}}), {status: 200, headers: {'content-type': 'application/json', ...rl}});
+      }
+      const posted = c('new_' + window.__commentPosts.length, 'test_user', params.get('text') || '', [], 1, {parent_id: params.get('thing_id') || ''});
+      return new Response(JSON.stringify({json: {errors: [], data: {things: [posted]}}}), {status: 200, headers: {'content-type': 'application/json', ...rl}});
+    }
     // /api/morechildren: flat list, nesting only via parent_id (like Reddit).
     if (u.pathname === '/api/morechildren.json') {
       const ids = (u.searchParams.get('children') || '').split(',');
@@ -81,6 +101,14 @@
       return new Response(JSON.stringify({json: {errors: [], data: {things}}}), {status: 200, headers: {'content-type': 'application/json', ...rl}});
     }
     const sort = u.searchParams.get('sort') || 'confidence';
+    const daveExtra = {
+      distinguished: 'moderator',
+      edited: t - 600,
+      ...(window.__mockCommentMedia ? {
+        body_html: '<div class="md"><p>Third thread <a href="https://preview.redd.it/sample_img1.png">img</a></p></div>',
+        media_metadata: {img1: {status: 'valid', e: 'Image', s: {u: 'https://i.redd.it/sample_img1.png'}}},
+      } : {}),
+    };
     let top = [
       c('c1', 'rndrsn9', 'he wants to be held', [
         c('c2', 'Ahchuu', 'Yup, thinking the same thing', [c('c3', 'op_user', 'Exactly this')], 17),
@@ -88,16 +116,22 @@
         window.__bigMore
           ? {kind: 'more', data: {count: 150, parent_id: 't1_c1', children: ['m1', 'm2', 'm3', ...Array.from({length: 147}, (_, i) => 'z' + i)]}}
           : {kind: 'more', data: {count: 3, parent_id: 't1_c1', children: ['m1', 'm2', 'm3']}}], 52),
-      c('c5', 'bob', 'A second, separate thread starts here', [c('c6', 'carol', 'reply to bob'), {kind: 'more', data: {count: 0, parent_id: 't1_c5', children: []}}], 7),
-      c('c7', 'dave', 'Third thread with no replies', [], 3),
+      c('c5', 'bob', 'A second, separate thread starts here', [c('c6', 'carol', 'reply to bob'), {kind: 'more', data: {count: 0, parent_id: 't1_c5', children: []}}], 7, {author_flair_text: 'Helper'}),
+      c('c7', 'dave', 'Third thread with no replies', [], 3, daveExtra),
       c('c8', 'AutoModerator', 'Please read the rules before commenting.', [c('c9', 'eve', 'ok bot')], 1),
     ];
     // Tests can ask for many top-level comments to exercise paging.
     for (let i = 0; i < (window.__extraTop || 0); i++) top.push(c('x' + i, 'user' + i, 'extra top-level ' + i));
     if (sort === 'new') top = top.slice().reverse();
-    const list = [...top, {kind: 'more', data: {count: 2, parent_id: 't3_abc123', children: ['tA', 'tB']}}];
-    const body = [{data: {children: [{data: {name: 't3_abc123', score: 1234, upvote_ratio: window.__noRatio ? undefined : 0.96, selftext_html: '<div class="md"><p>This is the <strong>full</strong> body of the post. It is much longer than the snippet.</p><p>Second paragraph with a <a href="https://example.com">link</a> and a <span class="md-spoiler-text">spoiler</span>.</p><script>window.__xss=1<\/script><img src=x onerror="window.__xss=2"><ul><li>one</li><li>two</li></ul><blockquote><p>quoted</p></blockquote></div>', author: 'op_user', num_comments: 42, permalink: '/r/test/comments/abc123/hello/'}}]}},
-      {data: {children: list}}];
+    const list = window.__mockZeroComments ? [] : [...top, {kind: 'more', data: {count: 2, parent_id: 't3_abc123', children: ['tA', 'tB']}}];
+    const postData = {
+      name: 't3_abc123', score: 1234, upvote_ratio: window.__noRatio ? undefined : 0.96,
+      locked: !!window.__mockLocked, archived: false,
+      selftext_html: window.__mockCrosspost ? '' : '<div class="md"><p>This is the <strong>full</strong> body of the post. It is much longer than the snippet.</p><p>Second paragraph with a <a href="https://example.com">link</a> and a <span class="md-spoiler-text">spoiler</span>.</p><script>window.__xss=1<\/script><img src=x onerror="window.__xss=2"><ul><li>one</li><li>two</li></ul><blockquote><p>quoted</p></blockquote></div>',
+      ...(window.__mockCrosspost ? {crosspost_parent_list: [{subreddit_name_prefixed: 'r/origsub', author: 'orig_author', permalink: '/r/origsub/comments/orig1/o/', selftext_html: '<div class="md"><p>Original crosspost body text</p></div>'}]} : {}),
+      author: 'op_user', num_comments: window.__mockZeroComments ? 0 : 42, permalink: '/r/test/comments/abc123/hello/',
+    };
+    const body = [{data: {children: [{data: postData}]}}, {data: {children: list}}];
     return new Response(JSON.stringify(body), {status: 200, headers: {'content-type': 'application/json', ...rl}});
   };
   // Carousel like Reddit's gallery-carousel: arrows live in its shadow DOM, centred vertically.

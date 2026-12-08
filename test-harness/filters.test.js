@@ -199,6 +199,26 @@ window.__ftTest = async () => {
   ok('an invalid regex is skipped, the rest still work', !shown('t3_vid1'));
   await clear();
 
+  // 7. Flair, domain, NSFW, spoiler, and pauseFilters
+  const extraArt = document.createElement('article');
+  extraArt.innerHTML = `<shreddit-post id="t3_meta1" post-title="News update" subreddit-prefixed-name="r/news" author="reporter" flair-text="Politics" content-href="https://x.com/user/status/1" nsfw spoiler view-context="SubredditFeed" permalink="/r/news/comments/meta1/x/"></shreddit-post>`;
+  document.querySelector('shreddit-feed').append(extraArt);
+  await sleep(100);
+  ok('unmatched rich post is shown', shown('t3_meta1'));
+  await set({filterDomains: ['x.com']});
+  ok('domain filter hides matching domain', !shown('t3_meta1') && document.getElementById('t3_meta1').getAttribute('data-rf-filtered') === 'domain');
+  await set({filterDomains: [], filterFlairs: ['r/news:Politics']});
+  ok('r/sub:Flair filter hides matching post flair', !shown('t3_meta1') && document.getElementById('t3_meta1').getAttribute('data-rf-filtered') === 'flair');
+  await set({filterFlairs: [], hideNsfw: true});
+  ok('hideNsfw hides nsfw posts', !shown('t3_meta1') && document.getElementById('t3_meta1').getAttribute('data-rf-filtered') === 'nsfw');
+  await set({hideNsfw: false, hideSpoiler: true});
+  ok('hideSpoiler hides spoiler posts', !shown('t3_meta1') && document.getElementById('t3_meta1').getAttribute('data-rf-filtered') === 'spoiler');
+  await set({pauseFilters: true});
+  ok('pauseFilters temporarily shows filtered posts', shown('t3_meta1'));
+  await set({pauseFilters: false, hideSpoiler: false, filterFlairs: [], filterDomains: []});
+  extraArt.remove();
+  await clear();
+
   ok('no script errors', window.__errors.length === errorsBefore, window.__errors.slice(errorsBefore));
   const fail = results.filter(r => !r.pass);
   return {pass: results.length - fail.length, fail: fail.length, failures: fail};

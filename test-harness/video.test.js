@@ -338,6 +338,57 @@ window.__vdTest = async () => {
   ok('a resized image inside a wrapper div grows and stays visible', imgSlot.hasAttribute('data-rf-sized') && ib.height > ia.height + 20 && Math.abs(ir.height - ib.height) < 2, {slot: [ia.height, ib.height], img: ir.height});
   imgArt.remove();
 
+  // 7. Image downloads, speed cycler, compact bar, volume memory
+  ok('mediaUrl allows Reddit image hosts and blocks evil hosts',
+    !!B.mediaUrl('https://i.redd.it/pic.png') &&
+    !!B.mediaUrl('https://preview.redd.it/pic.jpg?width=640') &&
+    B.mediaUrl('https://evil.com/pic.png') === null);
+  ok('resolveImageUrl upgrades preview.redd.it to i.redd.it',
+    V.resolveImageUrl('https://preview.redd.it/abc123.jpg?width=640&auto=webp')?.url === 'https://i.redd.it/abc123.jpg');
+  ok('safeName supports image extensions',
+    B.safeName('photo', 'png') === 'photo.png' && B.safeName('photo.JPG', 'jpg') === 'photo.jpg');
+
+  const rImgArt = document.createElement('article');
+  rImgArt.innerHTML = `<shreddit-post id="t3_rimg" post-title="Nice pic" subreddit-prefixed-name="r/pics" post-type="image" view-context="SubredditFeed" permalink="/r/pics/comments/rimg/x/">
+    <div slot="post-media-container"><img src="https://i.redd.it/testimg.png" style="display:block;width:400px;height:300px"></div></shreddit-post>`;
+  main.append(rImgArt);
+  const rImgSlot = rImgArt.querySelector('[slot]');
+  rImgSlot.scrollIntoView({block: 'center'}); await sleep(100);
+  hover(rImgSlot);
+  ok('hovering an i.redd.it image shows Download without PiP', await until(() => !$('box').hidden && !$('save').hidden && $('pip').hidden && $('speed').hidden));
+  const sentBeforeImg = sent.length;
+  $('save').click();
+  ok('image download sends image URL and ext', await until(() => sent.length === sentBeforeImg + 1) && sent.at(-1).url === 'https://i.redd.it/testimg.png' && sent.at(-1).ext === 'png');
+  rImgArt.remove();
+
+  // Speed cycler & compact hover bar
+  const pSpd = player({id: 'pspd', autoplay: false});
+  main.append(post(pSpd, 'pspd'));
+  pSpd.parentElement.scrollIntoView({block: 'center'}); await sleep(100);
+  hover(pSpd);
+  ok('hovering a video shows speed button at 1×', await until(() => !$('speed').hidden && $('speed').textContent === '1×'));
+  $('speed').click(); ok('speed cycles 1× -> 1.5×', $('speed').textContent === '1.5×' && pSpd.__video.playbackRate === 1.5);
+  $('speed').click(); ok('speed cycles 1.5× -> 2×', $('speed').textContent === '2×' && pSpd.__video.playbackRate === 2);
+  $('speed').click(); ok('speed cycles 2× -> 0.5×', $('speed').textContent === '0.5×' && pSpd.__video.playbackRate === 0.5);
+  $('speed').click(); ok('speed cycles 0.5× -> 1×', $('speed').textContent === '1×' && pSpd.__video.playbackRate === 1);
+  // Compact bar when floating width < 360px
+  $('pop').click(); await sleep(100);
+  pSpd.parentElement.style.setProperty('--rf-media-w', '280px');
+  pSpd.parentElement.style.setProperty('--rf-media-h', '158px');
+  window.RedditFlexMedia._test.render();
+  ok('hover bar switches to compact icon-only mode below 360px', $('bar').classList.contains('compact'));
+  document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await sleep(80);
+  // Volume memory
+  await set({rememberVolume: true});
+  pSpd.__video.volume = 0.35; pSpd.__video.muted = true;
+  pSpd.__video.dispatchEvent(new Event('volumechange'));
+  await sleep(300);
+  const savedVol = (await chrome.storage.local.get('redditFlexVol')).redditFlexVol;
+  ok('volume and mute state are saved when rememberVolume is on', savedVol && Math.abs(savedVol.volume - 0.35) < 0.02 && savedVol.muted === true, savedVol);
+  await set({rememberVolume: false});
+  await chrome.storage.local.remove('redditFlexVol');
+  pSpd.closest('article').remove();
+
   // Clean up
   for (const id of ['pv1', 'pv2', 'pv3', 'pa', 'pb', 'pc', 'pd', 'pe', 'pf']) document.getElementById(`t3_${id}`)?.closest('article')?.remove();
   if (hadRuntime) chrome.runtime = hadRuntime; else delete chrome.runtime;

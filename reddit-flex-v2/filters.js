@@ -19,11 +19,24 @@
   // Both checks return false when the element has no data yet (Reddit fills some in after
   // inserting them), so it is looked at again on the next change instead of being skipped.
   function checkPost(post) {
-    const title = post.getAttribute('post-title') || '', sub = post.getAttribute('subreddit-prefixed-name') || '', author = post.getAttribute('author') || '';
-    const reason = s.enabled && inFeed(post) ? filter.post({title, sub, author}) : '';
+    const title = post.getAttribute('post-title') || '';
+    const sub = post.getAttribute('subreddit-prefixed-name') || '';
+    const author = post.getAttribute('author') || '';
+    const flair = post.getAttribute('flair-text') || post.querySelector('[slot="flair"], shreddit-post-flair')?.textContent?.trim() || '';
+    const domain = post.getAttribute('domain') || (() => {
+      const h = post.getAttribute('content-href') || '';
+      if (!h) return '';
+      try {
+        const host = new URL(h, location.origin).hostname.replace(/^www\./i, '');
+        return /(^|\.)reddit\.com$/i.test(host) ? '' : host;
+      } catch { return ''; }
+    })();
+    const nsfw = post.hasAttribute('nsfw') && post.getAttribute('nsfw') !== 'false';
+    const spoiler = post.hasAttribute('spoiler') && post.getAttribute('spoiler') !== 'false';
+    const reason = s.enabled && inFeed(post) ? filter.post({title, sub, author, flair, domain, nsfw, spoiler}) : '';
     if (reason) post.setAttribute('data-rf-filtered', reason);
     else post.removeAttribute('data-rf-filtered');
-    return !!(title || sub || author);
+    return !!(title || sub || author || flair || domain || nsfw || spoiler);
   }
 
   // Reddit wraps each comment in a <details>; closing it is Reddit's own collapsed look, and its
@@ -71,14 +84,16 @@
   new MutationObserver(records => {
     for (const r of records) {
       if (r.type === 'attributes') checked.delete(r.target);
-      else { const c = r.target.closest?.('shreddit-comment'); if (c) checked.delete(c); }
+      else {
+        const c = r.target.closest?.('shreddit-comment'); if (c) checked.delete(c);
+        const p = r.target.closest?.('shreddit-post'); if (p) checked.delete(p);
+      }
     }
     queue();
   }).observe(document.documentElement, {childList: true, subtree: true, attributes: true,
-    attributeFilter: ['post-title', 'subreddit-prefixed-name', 'author', 'view-context']});
+    attributeFilter: ['post-title', 'subreddit-prefixed-name', 'author', 'view-context', 'flair-text', 'domain', 'content-href', 'nsfw', 'spoiler']});
   // Reddit's client-side navigation changes the page type (feed vs post page) without new nodes.
-  let path = location.pathname;
-  setInterval(() => { if (location.pathname !== path) { path = location.pathname; version++; queue(); } }, 500);
+  RF.onNavigate(() => { version++; queue(); });
 
   // Only filter settings matter here; dragging the width rails shouldn't rescan the page.
   let last = '';
