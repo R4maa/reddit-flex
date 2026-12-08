@@ -212,6 +212,17 @@ window.__lyTest = async () => {
   ok('center again: the nav goes home', getComputedStyle(leftNav).left === '0px' && !html.classList.contains('rf-nav-moved') && !html.style.getPropertyValue('--rf-nav-w') && !html.style.getPropertyValue('--rf-nav-x'), [getComputedStyle(leftNav).left, html.className]);
   ok('...and the feed sits right of it, before its sidebar', box(main).left >= box(leftNav).right && near(box(side).left, box(main).right + gap), where());
 
+  // 7. Per-subreddit width overrides
+  await set({width: 900, widthPerPage: false, subWidths: {photography: 1350}});
+  await nav('/r/photography/');
+  ok('subreddit override applies width for that subreddit', cssWidth() === 1350 && L.subreddit() === 'photography', [cssWidth(), L.subreddit()]);
+  await nav('/r/pics/');
+  ok('other subreddits fall back to global/per-type width', cssWidth() === 900 && L.subreddit() === 'pics', cssWidth());
+  await nav('/r/photography/');
+  key(rails[1], 'ArrowRight'); await sleep(80);
+  st = await stored();
+  ok('rail adjustment updates the subreddit override when active', st.subWidths.photography === 1370 && st.width === 900, st);
+
   // Clean up
   await nav(null);
   await RF.save(start); await sleep(80);

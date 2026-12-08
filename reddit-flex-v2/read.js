@@ -35,6 +35,8 @@
   // written stay in `pending`, so a write from another tab in the meantime can't drop them,
   // and the write itself merges into what is stored now rather than replacing it.
   let saveTimer = 0, pending = [];
+  let ioQueue = Promise.resolve();
+  const enqueue = fn => { const p = ioQueue.then(fn, fn); ioQueue = p.catch(() => {}); return p; };
   function mark(id) {
     if (!id || !s.enabled || !s.markRead) return;
     pending = merge(pending, [id]);
@@ -43,18 +45,21 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(flush, 400);
   }
-  async function flush() {
+  function flush() {
     clearTimeout(saveTimer);
     saveTimer = 0;
-    if (!pending.length) return;
-    const batch = pending;
-    try {
-      const stored = (await chrome.storage.local.get(KEY))[KEY];
-      await chrome.storage.local.set({[KEY]: {ids: merge(clean(Array.isArray(stored?.ids) ? stored.ids : []), batch)}});
-      pending = pending.filter(id => !batch.includes(id)); // only once saved; later marks stay pending
-    } catch {
-      if (pending.length) saveTimer = setTimeout(flush, 5000); // try again later
-    }
+    if (!pending.length) return Promise.resolve();
+    return enqueue(async () => {
+      if (!pending.length) return;
+      const batch = [...pending];
+      try {
+        const stored = (await chrome.storage.local.get(KEY))[KEY];
+        await chrome.storage.local.set({[KEY]: {ids: merge(clean(Array.isArray(stored?.ids) ? stored.ids : []), batch)}});
+        pending = pending.filter(id => !batch.includes(id)); // only once saved; later marks stay pending
+      } catch {
+        if (pending.length) saveTimer = setTimeout(flush, 5000); // try again later
+      }
+    });
   }
   // Leaving the page within the batching delay still saves the last marks.
   // On unload there may be no time for a read-then-write, so write this tab's merged copy now.
@@ -95,7 +100,48 @@
     path = location.pathname;
     mark(path.match(/\/comments\/([a-z0-9]+)/i)?.[1]);
   }
-  setInterval(visit, 500);
+  RF.onNavigate(() => visit());
+
+  function unmark(id) {
+    if (!id) return Promise.resolve();
+    pending = pending.filter(x => x !== id);
+    ids = ids.filter(x => x !== id);
+    read = new Set(ids);
+    paintAll();
+    return enqueue(async () => {
+      pending = pending.filter(x => x !== id);
+      ids = ids.filter(x => x !== id);
+      read = new Set(ids);
+      paintAll();
+      try {
+        const stored = (await chrome.storage.local.get(KEY))[KEY];
+        const next = clean(Array.isArray(stored?.ids) ? stored.ids : []).filter(x => x !== id);
+        await chrome.storage.local.set({[KEY]: {ids: next}});
+      } catch {}
+    });
+  }
+
+  function markAbove(post) {
+    if (!post || !s.enabled || !s.markRead) return 0;
+    const posts = [...document.querySelectorAll('shreddit-post')];
+    const idx = posts.indexOf(post);
+    if (idx <= 0) return 0;
+    let n = 0;
+    for (let i = 0; i < idx; i++) {
+      const p = posts[i];
+      if (!p.getClientRects().length) continue;
+      const id = idOf(p);
+      if (id) { mark(id); paint(p); n++; }
+    }
+    return n;
+  }
+
+  globalThis.RedditFlexRead = {
+    isRead: post => read.has(idOf(post)),
+    mark: post => { const id = idOf(post); if (id) { mark(id); paint(post); } },
+    unmark: post => unmark(idOf(post)),
+    markAbove,
+  };
 
   RF.subscribe(next => {
     const wasMarking = s.enabled && s.markRead;
@@ -103,6 +149,7 @@
     loaded = true;
     if (!wasMarking && s.enabled && s.markRead) path = ''; // switched on while on a post page: count it
     html.classList.toggle('rf-dim-read', s.enabled && s.markRead && s.dimRead);
+    html.classList.toggle('rf-hide-read', s.enabled && s.markRead && !!s.hideRead);
     visit();
   });
 })();

@@ -23,7 +23,10 @@
     media: true,
     lockRatio: true,
     autoplay: true,
+    autoFloat: false,
+    rememberVolume: false,
     accordion: true,
+    singleAccordion: false,
     allPosts: true,
     prefetch: true,
     autoComments: false,
@@ -34,11 +37,18 @@
     threadColors: true,
     filterPosts: true,
     filterComments: true,
+    pauseFilters: false,
     filterKeywords: [],
     filterSubs: [],
     filterUsers: [],
+    filterFlairs: [],
+    filterDomains: [],
+    hideNsfw: false,
+    hideSpoiler: false,
     markRead: true,
     dimRead: true,
+    hideRead: false,
+    subWidths: Object.freeze({}),
     hidePromoted: false,
     hideUpsells: false,
     hideRecommended: false,
@@ -61,6 +71,18 @@
     if (Array.isArray(def)) {
       if (!Array.isArray(value)) return [...def];
       return value.filter(v => typeof v === 'string').map(v => v.trim().slice(0, 300)).filter(Boolean).slice(0, 500);
+    }
+    if (key === 'subWidths') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+      const out = {};
+      for (const [rawSub, rawW] of Object.entries(value)) {
+        if (Object.keys(out).length >= 100) break;
+        const sub = bare(rawSub).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+        const n = Number(rawW);
+        if (!sub || !Number.isFinite(n)) continue;
+        out[sub] = Math.round(Math.min(MAX_W, Math.max(MIN_W, n)));
+      }
+      return out;
     }
     if (def && typeof def === 'object') {
       const out = {};
@@ -103,22 +125,54 @@
   // "r/name", "/u/name" and "user/name" all mean "name".
   const bare = v => String(v || '').replace(/^\/?(r|u|user)\//i, '');
 
+  const cleanDomain = v => String(v || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, '');
+  const compileDomains = list => list.map(line => {
+    const isRx = /^\/(.+)\/([dgimsuvy]*)$/.test(line);
+    const rx = parsePattern(line, 'keyword');
+    if (rx.error) return null;
+    if (isRx) return v => !!v && rx.test(v);
+    const d = cleanDomain(line);
+    return d ? v => { const h = cleanDomain(v); return !!h && (h === d || h.endsWith(`.${d}`)); } : null;
+  }).filter(Boolean);
+  const compileFlairs = list => list.map(line => {
+    const m = /^\/?r\/([\w-]+)\s*:\s*(.+)$/i.exec(line);
+    const sub = m ? m[1].toLowerCase() : '';
+    const pat = (m ? m[2] : line).trim();
+    if (!pat) return null;
+    const isRx = /^\/(.+)\/([dgimsuvy]*)$/.test(pat);
+    const rx = parsePattern(pat, 'keyword');
+    if (rx.error) return null;
+    const lower = pat.toLowerCase();
+    const test = v => !!v && (isRx ? rx.test(v) : String(v).trim().toLowerCase() === lower || rx.test(v));
+    return {sub, test};
+  }).filter(Boolean);
+
   // Compiles the filter lists in settings `s`. post()/comment() return why something matched
-  // ('keyword' | 'subreddit' | 'user') or '' when it doesn't (or that kind of filtering is off).
+  // ('nsfw' | 'spoiler' | 'user' | 'subreddit' | 'domain' | 'flair' | 'keyword') or '' when it doesn't.
   function makeFilter(s) {
     const compile = (list, kind) => list.map(l => parsePattern(l, kind).test).filter(Boolean);
     const kw = compile(s.filterKeywords, 'keyword'), subs = compile(s.filterSubs, 'name'), users = compile(s.filterUsers, 'name');
+    const domains = compileDomains(s.filterDomains || []), flairs = compileFlairs(s.filterFlairs || []);
     const hit = (tests, v) => !!v && tests.some(t => t(v));
     return {
-      post: ({title, sub, author}) => !s.filterPosts ? ''
-        : hit(users, bare(author)) ? 'user' : hit(subs, bare(sub)) ? 'subreddit' : hit(kw, title) ? 'keyword' : '',
-      comment: ({text, author}) => !s.filterComments ? ''
+      post: ({title, sub, author, flair, domain, nsfw, spoiler}) => {
+        if (!s.filterPosts || s.pauseFilters) return '';
+        if (s.hideNsfw && nsfw) return 'nsfw';
+        if (s.hideSpoiler && spoiler) return 'spoiler';
+        if (hit(users, bare(author))) return 'user';
+        if (hit(subs, bare(sub))) return 'subreddit';
+        if (domain && domains.some(t => t(domain))) return 'domain';
+        const subName = bare(sub).trim().toLowerCase();
+        if (flair && flairs.some(f => (!f.sub || f.sub === subName) && f.test(flair))) return 'flair';
+        return hit(kw, title) ? 'keyword' : '';
+      },
+      comment: ({text, author}) => (!s.filterComments || s.pauseFilters) ? ''
         : hit(users, bare(author)) ? 'user' : hit(kw, text) ? 'keyword' : '',
     };
   }
 
   // Changes only when something that affects filtering changes (not, say, the column width).
-  const FILTER_KEYS = ['filterPosts', 'filterComments', 'filterKeywords', 'filterSubs', 'filterUsers'];
+  const FILTER_KEYS = ['filterPosts', 'filterComments', 'pauseFilters', 'filterKeywords', 'filterSubs', 'filterUsers', 'filterFlairs', 'filterDomains', 'hideNsfw', 'hideSpoiler'];
   const filterKey = s => JSON.stringify(FILTER_KEYS.map(k => s[k]));
 
   // ---- storage ----------------------------------------------------------------------------
@@ -212,8 +266,18 @@
     if (/^\/r\/[^/]+/.test(p)) return 'subreddit';
     return 'other';
   }
-  // The column width settings `s` give a page of type `type`.
-  const widthFor = (s, type) => (s.widthPerPage ? s.widths[type] : s.width);
+  function subredditOf(path) {
+    const m = String(path || '').toLowerCase().match(/^\/r\/([^/]+)/);
+    if (!m) return '';
+    const sub = m[1];
+    return sub === 'popular' || sub === 'all' ? '' : sub;
+  }
+  // The column width settings `s` give a page of type `type` (and optional `path` for per-subreddit overrides).
+  const widthFor = (s, type, path = '') => {
+    const sub = path ? subredditOf(path) : '';
+    if (sub && s.subWidths && Object.hasOwn(s.subWidths, sub)) return s.subWidths[sub];
+    return s.widthPerPage ? s.widths[type] : s.width;
+  };
 
   function headerBottom() {
     const header = document.querySelector('reddit-header-large, header');
@@ -246,5 +310,36 @@
     return total > 0 && covered / total > .5;
   }
 
-  globalThis.RedditFlex = {defaults, normalize, read, save, subscribe, requestReset, setSync, syncOn, KEY, AREA_KEY, SYNC_ERROR_KEY, headerBottom, isCovered, parsePattern, makeFilter, filterKey, pageType, widthFor, PAGE_TYPES, MIN_W, MAX_W, RANGES, ENUMS};
+  // Shared SPA route-change listener (Navigation API when available, observer/popstate fallback).
+  const navListeners = new Set();
+  let navInit = false;
+  let navPath = typeof location !== 'undefined' ? location.pathname : '';
+  function onNavigate(cb) {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+    if (!navInit) {
+      navInit = true;
+      let navTimer = 0;
+      const checkNav = () => {
+        if (location.pathname === navPath) return;
+        navPath = location.pathname;
+        for (const fn of navListeners) fn(navPath);
+      };
+      if (window.navigation?.addEventListener) {
+        window.navigation.addEventListener('navigatesuccess', checkNav);
+      } else {
+        new MutationObserver(() => {
+          if (navTimer) return;
+          navTimer = setTimeout(() => { navTimer = 0; checkNav(); }, 150);
+        }).observe(document.documentElement, {childList: true, subtree: true});
+        addEventListener('click', () => setTimeout(checkNav, 120), true);
+        setInterval(checkNav, 1000); // fallback for browsers without Navigation API on pushState
+      }
+      addEventListener('popstate', checkNav);
+      addEventListener('hashchange', checkNav);
+    }
+    navListeners.add(cb);
+    return () => navListeners.delete(cb);
+  }
+
+  globalThis.RedditFlex = {defaults, normalize, read, save, subscribe, requestReset, setSync, syncOn, onNavigate, KEY, AREA_KEY, SYNC_ERROR_KEY, headerBottom, isCovered, parsePattern, makeFilter, filterKey, pageType, subredditOf, widthFor, PAGE_TYPES, MIN_W, MAX_W, RANGES, ENUMS};
 })();

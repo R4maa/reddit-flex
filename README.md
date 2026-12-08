@@ -14,7 +14,8 @@
 
 <p align="center">
   <b>Make the Reddit desktop site work your way.</b><br>
-  Widen or narrow the feed, stretch and float video players, and read posts and comments without leaving the page.
+  Widen or narrow the feed, stretch and float video players, and read or reply to posts and comments without leaving the page.<br>
+  <a href="https://r4maa.github.io/reddit-flex/">Website &amp; Feature Overview ↗</a>
 </p>
 
 ---
@@ -26,19 +27,19 @@
 <td width="33%" valign="top">
 
 ### Resizable feed
-Drag the orange rails beside the feed to make the middle column as narrow or as wide as you like. Double-click a rail to reset it. Presets, a width per page type (home, subreddit, post) and sidebar toggles are in the popup. On a wide screen, **Feed position** puts the feed on the left or right instead of in the middle, and the sidebars move to its other side.
+Drag the orange rails beside the feed to make the middle column as narrow or as wide as you like. Double-click a rail to reset it. Presets, a width per page type (home, subreddit, post), per-subreddit width overrides, and sidebar toggles are in the popup. On a wide screen, **Feed position** puts the feed on the left or right instead of in the middle, and the sidebars move to its other side.
 
 </td>
 <td width="33%" valign="top">
 
 ### Stretch and float media
-Drag a corner to enlarge a video, image or gallery **past the column**. Drag **✥ Move** to pop it out into a floating window that stays put while you scroll. **Ctrl + scroll** zooms.
+Drag a corner to enlarge a video, image or gallery **past the column**. Drag **✥ Move** (or turn on **auto-float on scroll**) to pop it out into a floating window that stays put while you scroll. **Ctrl + scroll** zooms, **1×** cycles playback speed, and **↓ Download** saves videos, images, and gallery slides.
 
 </td>
 <td width="33%" valign="top">
 
 ### Inline posts and comments
-Click a post to expand it in place. Comments open in a resizable sub-window with a Reddit-style thread tree, avatars, your choice of sort, and AutoModerator collapsed.
+Click a post to expand it in place. Comments open in a resizable sub-window with a Reddit-style thread tree, avatars, MOD/Admin badges, flair, inline GIFs/images, **OP only** &amp; text filtering, your choice of sort, and **inline replying &amp; commenting**.
 
 </td>
 </tr>
@@ -46,13 +47,13 @@ Click a post to expand it in place. Comments open in a resizable sub-window with
 <td width="33%" valign="top">
 
 ### Filters
-Hide feed posts by keyword, subreddit or user, and collapse matching comments. Keywords match whole words; `/regex/` works too.
+Hide feed posts by keyword, subreddit, user, flair (`r/sub:Flair`), link domain, or NSFW/spoiler flags, and collapse matching comments. Keywords match whole words; `/regex/` works too. Pause filters anytime or mute directly from an expanded post.
 
 </td>
 <td width="33%" valign="top">
 
 ### Keyboard shortcuts
-**J / K** between posts, **Enter** to expand, **C** for comments, **← / →** through galleries, **N / P** between comments. Press **?** for the list. Off until you turn it on.
+**J / K** between posts, **Enter / X** to expand/collapse, **C** for comments, **O / Shift+O** to open in a new tab, **F** to float media, **H** for Zen mode, **Space / M** to play/mute video, **← / →** through galleries, **N / P** between comments, **T** for top. Press **?** for the list. Off until you turn it on.
 
 </td>
 <td width="33%" valign="top">
@@ -66,9 +67,9 @@ Optionally hide promoted posts, recommended posts on Home, trending searches, Pr
 
 Also:
 
-- **Videos:** download a video, watch it picture-in-picture, or stop videos from playing on their own.
-- **Read posts:** posts you open are remembered and dimmed in feeds, on this computer only.
-- **Settings sync:** optionally keep your settings the same on every computer through your Chrome account.
+- **Videos & images:** download videos, single images, and gallery slides, watch videos picture-in-picture, cycle playback speed (`1× → 1.5× → 2× → 0.5×`), remember volume/mute state, auto-float playing videos on scroll, or disable autoplay.
+- **Read posts:** posts you open are remembered and dimmed (or hidden) in feeds, with quick **Mark unread** and **Mark above read** actions, on this computer only.
+- **Settings sync & backup:** optionally keep your settings the same on every computer through your Chrome/Firefox account, or export/import JSON backups anytime.
 - **Page touches:** a back-to-top button, a header that scrolls away, and full dates on "5h ago".
 
 **Built to stay out of the way.** Controls hide when Reddit's image viewer is open. Ctrl-click and middle-click still open posts in a new tab. Preloading respects Reddit's request limits and can be turned off.
@@ -117,7 +118,7 @@ Everything else (presets, feed position, sidebars, filters, read posts, clutter,
 
 ## Privacy
 
-- **Permissions:** `storage` holds your settings, read history and the floating player's spot on this computer. `downloads` is used only when you click **↓ Download**, and only for Reddit's own video hosts.
+- **Permissions:** `storage` holds your settings, read history, volume preference, and the floating player's spot on this computer. `downloads` is used only when you click **↓ Download**, and only for Reddit's own media hosts (`v.redd.it`, `packaged-media.redd.it`, `i.redd.it`, `preview.redd.it`, `external-preview.redd.it`).
 - **Network:** Reddit Flex talks only to Reddit, using your normal session, to load the posts, comments, avatars and videos you open.
 - **Settings sync** is off until you turn it on. When it is on, your settings (not your read history) are stored in Chrome sync, with your Google account (Firefox: Firefox sync, with your Firefox account), like any extension's synced data.
 - No analytics, no tracking, no remote code.

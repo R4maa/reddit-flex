@@ -58,28 +58,34 @@
   // The page type picks the width when "Width per page type" is on. Reddit changes pages without
   // reloading, so place() (run on clicks, history changes and DOM churn) checks the path again.
   let pathOverride = null; // test harness only
-  const pageType = () => RF.pageType(pathOverride ?? location.pathname);
-  let type = pageType();
-  const width = () => RF.widthFor(s, type);
+  const currentPath = () => pathOverride ?? location.pathname;
+  const pageType = () => RF.pageType(currentPath());
+  const sub = () => RF.subredditOf(currentPath());
+  let type = pageType(), curSub = sub();
+  const width = (t = type, sb = curSub) => ((sb && s.subWidths && Object.hasOwn(s.subWidths, sb))
+    ? s.subWidths[sb]
+    : (s.widthPerPage ? s.widths[t] : s.width));
 
   function checkPage() {
-    const next = pageType();
-    if (next === type) return;
+    const next = pageType(), nextSub = sub();
+    if (next === type && nextSub === curSub) return;
     const before = width();
     type = next;
+    curSub = nextSub;
     if (dragging || width() === before) return;
     if (s.enabled && Math.abs(width() - before) > 60) animateLayout();
     setWidthVar(width());
   }
 
   function apply(next) {
+    window.__rfLayoutApplied = true;
     const prev = s, first = !apply.done;
     apply.done = true;
     s = next;
     // A new side snaps into place: gliding between column orders squeezes the feed and slides
     // the nav across the sidebar.
     if (prev.feedPosition !== s.feedPosition) { clearTimeout(animTimer); html.classList.remove('rf-animate'); }
-    else if (!first && !dragging && prev.enabled && s.enabled && (Math.abs(RF.widthFor(prev, type) - width()) > 60 || prev.hideRight !== s.hideRight || prev.hideLeft !== s.hideLeft)) animateLayout();
+    else if (!first && !dragging && prev.enabled && s.enabled && (Math.abs(RF.widthFor(prev, type, currentPath()) - width()) > 60 || prev.hideRight !== s.hideRight || prev.hideLeft !== s.hideLeft)) animateLayout();
     html.classList.toggle('rf-enabled', s.enabled);
     html.classList.toggle('rf-hide-right', s.hideRight);
     html.classList.toggle('rf-hide-left', s.hideLeft);
@@ -165,10 +171,14 @@
     pillTimer = setTimeout(() => pill.classList.remove('show'), delay);
   }
 
-  // Saves a new width for this page's type (per-page mode) or for every page.
+  // Saves a new width for a subreddit override, this page's type, or every page.
   function commit(w, animate) {
     w = clamp(Math.round(w), RF.MIN_W, RF.MAX_W);
-    s = s.widthPerPage ? {...s, widths: {...s.widths, [type]: w}} : {...s, width: w};
+    if (curSub && s.subWidths && Object.hasOwn(s.subWidths, curSub)) {
+      s = {...s, subWidths: {...s.subWidths, [curSub]: w}};
+    } else {
+      s = s.widthPerPage ? {...s, widths: {...s.widths, [type]: w}} : {...s, width: w};
+    }
     if (animate) animateLayout();
     setWidthVar(w);
     RF.save(s);
@@ -264,11 +274,26 @@
   addEventListener('click', recheck, true);
   addEventListener('keyup', e => { if (e.key === 'Escape') recheck(); }, true);
   addEventListener('popstate', recheck);
+  RF.onNavigate(() => recheck());
   document.addEventListener('fullscreenchange', place);
+
+  try {
+    chrome.runtime?.onMessage?.addListener((msg, _sender, reply) => {
+      if (msg?.type === 'rf-page-info') {
+        reply({
+          ok: true,
+          pageType: type,
+          subreddit: curSub,
+          hiddenCount: document.querySelectorAll('shreddit-post[data-rf-filtered]').length,
+        });
+      }
+    });
+  } catch {}
 
   globalThis.RedditFlexLayout = {
     pageType: () => type,
-    width,
+    subreddit: () => curSub,
+    width: () => width(),
     _test: {setPath(p) { pathOverride = p; place(); }},
   };
 

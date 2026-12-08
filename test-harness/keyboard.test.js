@@ -256,7 +256,54 @@ window.__kbTest = async () => {
   press('j'); await sleep(50);
   ok('J continues from the clicked post', sel() === 't3_gal1', sel());
 
-  // 10. Turning it off clears state
+  // 10. New shortcuts: O/Shift+O, F, H (Zen), X/Esc (collapse), T (top), Space/M (video)
+  await setKb(false); await setKb(true);
+  scrollTo(0, 0); await sleep(80);
+  press('j'); await sleep(80); // selects t3_abc123
+  const realOpen = window.open, opened = [];
+  window.open = (u, t) => { opened.push([u, t]); return null; };
+  ok('O opens selected post in new tab', press('o') && /\/comments\/abc123\//.test(opened.at(-1)?.[0] || ''));
+  p1.setAttribute('content-href', 'https://example.com/article');
+  ok('Shift+O opens external link in new tab', press('O', {shiftKey: true}) && opened.at(-1)?.[0] === 'https://example.com/article');
+  p1.removeAttribute('content-href');
+  window.open = realOpen;
+
+  // X and Esc collapse open inline post
+  press('Enter'); await sleep(500);
+  ok('X collapses open inline post', acc.isOpen(p1) && press('x') && (await (async () => { await sleep(700); return !acc.isOpen(p1); })()));
+  press('Enter'); await sleep(500);
+  ok('Esc collapses open inline post when nothing floats', acc.isOpen(p1) && press('Escape') && (await (async () => { await sleep(700); return !acc.isOpen(p1); })()));
+
+  // H toggles Zen mode (hideLeft + hideRight)
+  await RF.save({...(await RF.read()), hideLeft: false, hideRight: false}); await sleep(80);
+  ok('H turns Zen mode on', press('h'));
+  await sleep(100);
+  let ks = await RF.read();
+  ok('Zen mode hides both sidebars', ks.hideLeft === true && ks.hideRight === true, ks);
+  press('h'); await sleep(100);
+  ks = await RF.read();
+  ok('H again restores prior sidebars', ks.hideLeft === false && ks.hideRight === false, ks);
+
+  // T scrolls to top
+  scrollTo({top: 500, behavior: 'instant'}); await sleep(50);
+  ok('T scrolls back to top', press('t'));
+  await sleep(400);
+  ok('page is back at top after T', scrollY < 10, scrollY);
+
+  // F toggles float & Space/M control video on t3_vid1
+  press('j'); await sleep(100); // t3_vid1
+  ok('F floats selected post media', press('f') && !!document.querySelector('[data-rf-floating]'));
+  ok('F again docks floating media', press('f') && !document.querySelector('[data-rf-floating]'));
+  const vidEl = post('t3_vid1').querySelector('video');
+  const wasMuted = vidEl.muted;
+  ok('M toggles video mute', press('m') && vidEl.muted === !wasMuted);
+  vidEl.muted = wasMuted;
+  const wasPaused = vidEl.paused;
+  vidEl.play = () => { Object.defineProperty(vidEl, 'paused', {get: () => false, configurable: true}); return Promise.resolve(); };
+  vidEl.pause = () => { Object.defineProperty(vidEl, 'paused', {get: () => true, configurable: true}); };
+  ok('Space toggles video play/pause', press(' ') && vidEl.paused === !wasPaused);
+
+  // 11. Turning it off clears state
   press('?');
   await setKb(false);
   ok('turning off clears the selection', !sel());

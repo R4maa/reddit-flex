@@ -8,11 +8,18 @@
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let s = {...RF.defaults, keyboard: false}; // stays off until the saved settings have loaded
   let current = null;
+  let zenRestore = null;
 
   const SHORTCUTS = [
     ['J / K', 'Next / previous post'],
     ['Enter', 'Expand or collapse the post inline'],
     ['C', 'Show or hide the post’s comments inline'],
+    ['X / Esc', 'Collapse the currently open inline post'],
+    ['O / Shift+O', 'Open post / external link in a new tab'],
+    ['F', 'Pop out or dock the selected post’s media'],
+    ['Space / M', 'Play/pause or mute the selected post’s video'],
+    ['H', 'Toggle Zen mode (hide both sidebars)'],
+    ['T', 'Scroll back to top'],
     ['← / →', 'Previous / next gallery image'],
     ['N / P', 'Next / previous top-level comment (open comments or a post page)'],
     ['?', 'Show or hide this help'],
@@ -117,13 +124,18 @@
     const post = current && visible(current) ? current : null;
     const box = post && globalThis.RedditFlexAccordion?.panel(post)?.querySelector('.rf-acc-comments');
     if (box) {
-      const items = [...box.querySelectorAll(':scope > .rf-c')];
+      const items = [...box.querySelectorAll(':scope > .rf-c')].filter(visible);
+      if (!items.length) return false;
       const boxTop = box.getBoundingClientRect().top;
       const tops = items.map(c => c.getBoundingClientRect().top - boxTop);
-      // "Next" means the next comment below the one at the top (anything within 40px counts as there).
+      // "Next" means the next comment below the one at the top (anything within 40px counts as there,
+      // or the first comment right under the inline composer when scrolled to the very top).
       // "Previous" means the start of the comment being read when it is scrolled into, otherwise the
       // one before it, like Gmail/RES: from the middle of a long comment, P first goes back to its top.
-      const target = dir > 0 ? items[tops.findIndex(t => t > 40)] : items[tops.findLastIndex(t => t < -6)] || items[0];
+      const skipFirst = box.scrollTop < 10 && tops[0] > 0 && tops[0] < 140 && items.length > 1;
+      const target = dir > 0
+        ? items[tops.findIndex((t, idx) => (!skipFirst || idx > 0) && t > 40)]
+        : items[tops.findLastIndex(t => t < -6)] || items[0];
       if (target) box.scrollTo({top: box.scrollTop + target.getBoundingClientRect().top - boxTop - 4, behavior: behavior()});
       return !!target;
     }
@@ -223,6 +235,67 @@
       }
       case 'n': handled = jumpComment(1); break;
       case 'p': handled = jumpComment(-1); break;
+      case 'o': {
+        const post = targetPost();
+        if (!post) { handled = false; break; }
+        const raw = e.shiftKey ? (post.getAttribute('content-href') || post.getAttribute('permalink')) : post.getAttribute('permalink');
+        if (!raw) { handled = false; break; }
+        let href = null;
+        try {
+          const isWeb = /^https?:$/.test(location.protocol);
+          const u = new URL(raw, isWeb ? location.origin : 'https://www.reddit.com');
+          const okProto = ['https:', 'http:'].includes(u.protocol);
+          const okOrigin = e.shiftKey || !isWeb || u.origin === location.origin;
+          if (okProto && okOrigin) href = u.href;
+        } catch {}
+        if (!href) { handled = false; break; }
+        window.open(href, '_blank', 'noopener,noreferrer');
+        break;
+      }
+      case 'f': {
+        const post = targetPost();
+        handled = !!post && !!globalThis.RedditFlexMedia?.toggleFloat(post);
+        break;
+      }
+      case 'h': {
+        if (s.hideLeft && s.hideRight) {
+          const restore = zenRestore || {hideLeft: false, hideRight: false};
+          zenRestore = null;
+          RF.save({...s, ...restore});
+        } else {
+          zenRestore = {hideLeft: s.hideLeft, hideRight: s.hideRight};
+          RF.save({...s, hideLeft: true, hideRight: true});
+        }
+        break;
+      }
+      case 'x': {
+        const acc = globalThis.RedditFlexAccordion;
+        const p = (current && acc?.isOpen(current) ? current : null) || document.querySelector('shreddit-post[data-rf-open]');
+        if (p && acc?.isOpen(p)) acc.toggle(p);
+        else handled = false;
+        break;
+      }
+      case 'Escape': {
+        if (globalThis.RedditFlexMedia?.isFloating?.()) { handled = false; break; }
+        const acc = globalThis.RedditFlexAccordion;
+        const p = (current && acc?.isOpen(current) ? current : null) || document.querySelector('shreddit-post[data-rf-open]');
+        if (p && acc?.isOpen(p)) acc.toggle(p);
+        else handled = false;
+        break;
+      }
+      case 't': scrollTo({top: 0, behavior: behavior()}); break;
+      case ' ': {
+        const ctrl = n => isElement(n) && n.closest('a, button, [role="button"], summary, input, select');
+        if ([e.composedPath()[0], deepActive()].some(ctrl)) { handled = false; break; }
+        const post = targetPost();
+        handled = !!post && !!globalThis.RedditFlexVideo?.togglePlay(post);
+        break;
+      }
+      case 'm': {
+        const post = targetPost();
+        handled = !!post && !!globalThis.RedditFlexVideo?.toggleMute(post);
+        break;
+      }
       case '?': toggleHelp(); break;
       default: handled = false;
     }

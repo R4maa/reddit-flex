@@ -38,6 +38,13 @@
     .e:hover, .w:hover { transform: scaleY(1.15); }
     #bar { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: rgba(18,18,20,.84); backdrop-filter: blur(8px); box-shadow: 0 2px 14px rgba(0,0,0,.4); pointer-events: auto; font: 600 12px/1 system-ui, sans-serif; color: #fff; white-space: nowrap; }
     #bar button { all: unset; cursor: pointer; padding: 7px 11px; border-radius: 999px; color: #fff; }
+    #bar.compact button { padding: 6px 8px; }
+    #bar.compact .lbl { display: none; }
+    #bar .short { display: none; }
+    #bar.compact .short { display: inline; font-size: 11px; }
+    #bar.compact .full { display: none; }
+    #bar button.on { background: rgba(255,69,0,.85); }
+    #bar button.muted { opacity: .5; }
     #bar button:hover, #bar button:focus-visible { background: rgba(255,255,255,.16); }
     #grip { cursor: grab; touch-action: none; }
     #box.dragging #grip { cursor: grabbing; }
@@ -48,12 +55,13 @@
   </style>
   <div id="box" hidden>
     <div id="bar">
-      <button id="grip" title="Drag to move it anywhere · click to pop out">✥ Move</button>
-      <button id="pop" title="Pop out into a floating window">⧉ Pop out</button>
-      <button id="dock" title="Put it back in the post" hidden>⤓ Dock</button>
-      <button id="reset" title="Original size">↺ Reset</button>
-      <button id="pip" title="Picture-in-picture: keep watching in a small window on top of everything" hidden>▣ PiP</button>
-      <button id="save" title="Download this video" hidden>↓ Download</button>
+      <button id="grip" aria-label="Move or pop out" title="Drag to move it anywhere · click to pop out">✥ <span class="lbl">Move</span></button>
+      <button id="pop" aria-label="Pop out into a floating window" title="Pop out into a floating window">⧉ <span class="lbl">Pop out</span></button>
+      <button id="dock" aria-label="Dock back into post" title="Put it back in the post" hidden><span class="full">⤓</span><span class="short">Dock</span> <span class="lbl">Dock</span></button>
+      <button id="reset" aria-label="Reset media size" title="Original size">↺ <span class="lbl">Reset</span></button>
+      <button id="speed" aria-label="Playback speed 1×" title="Cycle playback speed" hidden>1×</button>
+      <button id="pip" aria-label="Picture-in-picture" title="Picture-in-picture: keep watching in a small window on top of everything" hidden><span class="full">▣</span><span class="short">PiP</span> <span class="lbl">PiP</span></button>
+      <button id="save" aria-label="Download media" title="Download this video" hidden>↓ <span class="lbl">Download</span></button>
     </div>
     <span id="msg" role="status" hidden></span>
     <button class="h c nw" data-dir="nw" aria-label="Resize"></button><button class="h c ne" data-dir="ne" aria-label="Resize"></button>
@@ -105,13 +113,31 @@
     box.hidden = false;
     Object.assign(box.style, {left: `${r.left + ox}px`, top: `${r.top + oy}px`, width: `${r.width}px`, height: `${r.height}px`});
     const hb = fl ? 0 : RF.headerBottom();
-    $('bar').style.top = `${clamp(hb - r.top + 8, 8, r.height - 44)}px`;
+    const barTop = clamp(hb - r.top + 8, 8, Math.max(8, r.height - 44));
+    $('bar').style.top = `${barTop}px`;
     $('pop').hidden = fl;
     $('dock').hidden = !fl;
-    const video = !!globalThis.RedditFlexVideo?.has(rec.el);
-    $('pip').hidden = !video || !globalThis.RedditFlexVideo.canPip();
-    $('save').hidden = !video;
-    $('msg').style.top = `${parseFloat($('bar').style.top) + 40}px`;
+    $('grip').title = fl ? 'Drag to move' : 'Drag to move it anywhere · click to pop out';
+    $('grip').setAttribute('aria-label', fl ? 'Drag to move' : 'Move or pop out');
+    $('reset').classList.toggle('muted', !fl && !rec.w);
+    const V = globalThis.RedditFlexVideo;
+    const video = !!V?.has(rec.el);
+    const canSave = !!V?.canDownload?.(rec.el);
+    $('speed').hidden = !video;
+    if (video) {
+      const rate = V.getSpeed(rec.el);
+      $('speed').textContent = `${rate}×`;
+      $('speed').classList.toggle('on', Math.abs(rate - 1) > 0.05);
+      $('speed').setAttribute('aria-label', `Playback speed ${rate}×`);
+    }
+    $('pip').hidden = !video || !V.canPip();
+    $('save').hidden = !canSave;
+    const dlLabel = video ? 'Download this video' : 'Download this image';
+    $('save').title = dlLabel;
+    $('save').setAttribute('aria-label', dlLabel);
+    $('bar').classList.remove('compact');
+    if (r.width < 440 || $('bar').scrollWidth > r.width - 16) $('bar').classList.add('compact');
+    $('msg').style.top = `${barTop + 40 > r.height - 32 ? Math.max(4, barTop - 34) : barTop + 40}px`;
     $('size').textContent = `${Math.round(r.width)} × ${Math.round(r.height)}`;
     box.classList.add('show');
   }
@@ -293,9 +319,11 @@
     el.removeAttribute('data-rf-floating');
     el.style.removeProperty('--rf-x');
     el.style.removeProperty('--rf-y');
+    if (rec.ph) io?.unobserve(rec.ph);
     rec.ph?.remove();
     rec.ph = null;
     rec.floating = false;
+    rec.autoFloated = false;
     if (floating === rec) floating = null;
     if (rec.saved && el.isConnected) size(rec, rec.saved.w, rec.saved.h);
     else unsize(rec);
@@ -441,8 +469,19 @@
     update();
   });
   $('pop').addEventListener('click', () => active && floatMedia(active, true));
-  $('dock').addEventListener('click', () => dock(active));
+  $('dock').addEventListener('click', () => {
+    if (active?.autoFloated) dismissedAuto.add(active.el);
+    dock(active);
+  });
   $('reset').addEventListener('click', () => reset(active));
+  $('speed').addEventListener('click', () => {
+    if (!active) return;
+    const rate = globalThis.RedditFlexVideo.cycleSpeed(active.el);
+    $('speed').textContent = `${rate}×`;
+    $('speed').classList.toggle('on', Math.abs(rate - 1) > 0.05);
+    $('speed').setAttribute('aria-label', `Playback speed ${rate}×`);
+    say(`Speed: ${rate}×`, 1800);
+  });
 
   let msgTimer = 0;
   function say(text, ms = 4500) {
@@ -458,7 +497,8 @@
   $('save').addEventListener('click', async () => {
     if (!active || $('save').disabled) return;
     $('save').disabled = true;
-    say('Getting the video…', 0);
+    const video = !!globalThis.RedditFlexVideo?.has(active.el);
+    say(video ? 'Getting the video…' : 'Getting the image…', 0);
     try {
       const res = await globalThis.RedditFlexVideo.download(active.el);
       say(!res.ok ? res.error : res.complete ? 'Download started' : 'Download started, without sound: Reddit keeps this video\'s sound in a separate file', res.complete ? 3000 : 7000);
@@ -525,7 +565,10 @@
     if (!ph) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    for (const rec of recs.values()) if (rec.ph === ph) dock(rec);
+    for (const rec of recs.values()) if (rec.ph === ph) {
+      if (rec.autoFloated) dismissedAuto.add(rec.el);
+      dock(rec);
+    }
   }, true);
 
   document.addEventListener('keydown', e => {
@@ -533,6 +576,7 @@
     const t = e.composedPath()[0];
     if (t instanceof Element && t.closest('input,textarea,[contenteditable="true"],[role="textbox"]')) return;
     if (document.querySelector('dialog[open]')) return;
+    if (floating.autoFloated) dismissedAuto.add(floating.el);
     dock(floating);
   });
 
@@ -552,6 +596,34 @@
   });
   document.addEventListener('fullscreenchange', update);
 
+  const dismissedAuto = new WeakSet(), watched = new WeakSet();
+  const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+    if (!s.enabled || !s.media || !s.autoFloat) return;
+    for (const entry of entries) {
+      const target = entry.target;
+      if (target.classList.contains('rf-placeholder')) {
+        if (entry.isIntersecting && floating?.ph === target && floating.autoFloated) dock(floating);
+        continue;
+      }
+      if (entry.isIntersecting) { dismissedAuto.delete(target); continue; }
+      if (floating || dismissedAuto.has(target)) continue;
+      const v = globalThis.RedditFlexVideo?._test?.videoIn?.(target);
+      if (v && !v.paused && !v.ended) {
+        const rec = recs.get(target) || register(target);
+        floatMedia(rec, true);
+        rec.autoFloated = true;
+        if (rec.ph) io.observe(rec.ph);
+      }
+    }
+  }, {threshold: 0.15}) : null;
+
+  function watchVideos() {
+    if (!io || !s.enabled || !s.media || !s.autoFloat) return;
+    for (const el of document.querySelectorAll(`${SEL}:has(shreddit-player, shreddit-player-2)`)) {
+      if (!watched.has(el)) { watched.add(el); io.observe(el); }
+    }
+  }
+
   let scanTimer = 0;
   function scan() {
     scanTimer = 0;
@@ -565,14 +637,35 @@
         patchShadows(el); // players can attach their shadow root late
       }
     }
+    watchVideos();
     update();
   }
   new MutationObserver(() => { if (!scanTimer) scanTimer = setTimeout(scan, 250); })
     .observe(document.body, {childList: true, subtree: true});
 
+  globalThis.RedditFlexMedia = {
+    toggleFloat(post) {
+      if (!s.enabled || !s.media) return false;
+      const el = [...(post?.querySelectorAll(SEL) || [])].find(n => n.querySelector(CONTENT));
+      if (!el) return false;
+      const rec = recs.get(el) || register(el);
+      if (rec.floating) {
+        if (rec.autoFloated) dismissedAuto.add(rec.el);
+        dock(rec);
+      } else {
+        floatMedia(rec, true);
+      }
+      return true;
+    },
+    isFloating: () => !!floating,
+    _test: {floatMedia, dock, recs, render},
+  };
+
   RF.subscribe(next => {
     s = next;
     if (!s.enabled || !s.media) resetAll();
+    else if (!s.autoFloat && floating?.autoFloated) dock(floating);
+    watchVideos();
     update();
   }, () => { forgetFloat(); resetAll(); });
 })();

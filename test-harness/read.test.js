@@ -128,6 +128,18 @@ window.__rdTest = async () => {
   ok('junk storage means nothing is read', !p1.hasAttribute('data-rf-read'));
 
   await writeIds([]);
+
+  // 8. Hide read posts + mark unread + mark above
+  await set({markRead: true, dimRead: true, hideRead: true});
+  await writeIds(['abc123']); await sleep(100);
+  ok('hideRead hides read feed post wrapper', getComputedStyle(p1.closest('article')).display === 'none');
+  window.RedditFlexRead.unmark(p1); await sleep(80);
+  ok('unmark restores visibility and clears data-rf-read', !p1.hasAttribute('data-rf-read') && getComputedStyle(p1.closest('article')).display !== 'none');
+  window.RedditFlexRead.markAbove(vid); await sleep(80);
+  ok('markAbove marks posts above the target as read', p1.hasAttribute('data-rf-read') && !vid.hasAttribute('data-rf-read'));
+  await set({hideRead: false});
+  await writeIds([]);
+
   ok('no script errors', window.__errors.length === errorsBefore, window.__errors.slice(errorsBefore));
   const fail = results.filter(r => !r.pass);
   return {pass: results.length - fail.length, fail: fail.length, failures: fail};

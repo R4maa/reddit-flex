@@ -15,3 +15,6 @@ test-harness/*.patch
 
 # Firefox build (test-harness/tools/build-firefox.mjs)
 dist/
+
+# Local handoff notes
+HANDOFF.md

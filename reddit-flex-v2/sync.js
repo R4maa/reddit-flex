@@ -22,7 +22,7 @@
   // versions never mix, and a list whose chunks haven't all arrived (or are being replaced) reads as
   // not there yet.
   const SETTINGS = Object.keys(RF.defaults);
-  const LISTS = ['filterKeywords', 'filterSubs', 'filterUsers'];
+  const LISTS = ['filterKeywords', 'filterSubs', 'filterUsers', 'filterFlairs', 'filterDomains'];
   // Sync allows 8 KB per item and 100 KB in all, counted as key + JSON value in bytes.
   const SYNC_ITEM = 8192 - 64, SYNC_TOTAL = 102400 - 2048; // with some room to spare
   const MAX_ITEMS = 512;

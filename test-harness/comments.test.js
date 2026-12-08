@@ -206,7 +206,7 @@ window.__cmTest = async () => {
   const grip = acc.panel(p1).querySelector('.rf-acc-grip');
   const gripAt = () => { const r = grip.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + 7}; };
   const pointer = (type, target, y, x = gripAt().x) => target.dispatchEvent(new PointerEvent(type, {bubbles: true, composed: true, cancelable: true, pointerId: 7, button: 0, isPrimary: true, clientX: x, clientY: y}));
-  ok('fixture: the thread is shorter than its 1000px cap', box().getBoundingClientRect().height < 900, box().getBoundingClientRect().height);
+  ok('fixture: the thread is shorter than its 1000px cap', box().getBoundingClientRect().height < 980, box().getBoundingClientRect().height);
   let at = gripAt();
   pointer('pointerdown', grip, at.y); pointer('pointerup', grip, at.y); await sleep(150);
   ok('a click on the grip leaves the height alone', (await RF.read()).commentsHeight === 1000, (await RF.read()).commentsHeight);
@@ -249,6 +249,174 @@ window.__cmTest = async () => {
   ok('the oldest past the limit is loaded again', loads('tmpa') === 2, loads('tmpa'));
   acc._test.setCacheMax(was);
   for (const p of tmps) p.closest('article').remove();
+
+  // 16. Rich comment metadata (MOD badge, user flair, edited marker, timestamp permalink)
+  await reset();
+  await set({commentSort: 'confidence', collapseAutoMod: true, singleAccordion: false});
+  acc.toggle(p1, {comments: true});
+  await until(() => top().length >= 4);
+  const dave = byAuthor('dave'), bob = byAuthor('bob');
+  ok('MOD badge shown on moderator comment', dave?.querySelector(':scope > .rf-c-head .rf-c-mod')?.textContent === 'MOD');
+  ok('edited marker shown on edited comment', dave?.querySelector(':scope > .rf-c-head .rf-c-edited')?.textContent === '(edited)');
+  ok('user flair shown on comment', bob?.querySelector(':scope > .rf-c-head .rf-c-flair')?.textContent === 'Helper');
+  ok('timestamp links to comment permalink', !!dave?.querySelector(':scope > .rf-c-head a.rf-c-time > time[datetime]'));
+
+  // 17. Live collapseAutoMod update on open panel
+  await set({collapseAutoMod: false});
+  ok('toggling collapseAutoMod off expands open AutoModerator', !byAuthor('AutoModerator')?.classList.contains('rf-collapsed'));
+  await set({collapseAutoMod: true});
+  ok('toggling collapseAutoMod on collapses open AutoModerator', byAuthor('AutoModerator')?.classList.contains('rf-collapsed'));
+
+  // 18. In-thread filter & OP only toggle
+  const opBtn = acc.panel(p1).querySelector('.rf-acc-op');
+  const searchInp = acc.panel(p1).querySelector('.rf-acc-search');
+  ok('OP only and search controls exist', !!opBtn && !!searchInp);
+  opBtn.click();
+  ok('OP only keeps OP comment and its ancestors visible, hides others',
+    !byAuthor('op_user')?.classList.contains('rf-c-hidden') &&
+    !byAuthor('rndrsn9')?.classList.contains('rf-c-hidden') &&
+    byAuthor('rndrsn9')?.classList.contains('rf-c-context') &&
+    byAuthor('dave')?.classList.contains('rf-c-hidden'));
+  opBtn.click();
+  ok('clicking OP only again restores all comments', !byAuthor('dave')?.classList.contains('rf-c-hidden') && !byAuthor('rndrsn9')?.classList.contains('rf-c-context'));
+  searchInp.value = 'kitty';
+  searchInp.dispatchEvent(new Event('input', {bubbles: true}));
+  await sleep(150);
+  ok('comment search filters to matching comment and hides non-matches', !byAuthor('MoonMoon14')?.classList.contains('rf-c-hidden') && byAuthor('dave')?.classList.contains('rf-c-hidden'));
+  searchInp.value = '';
+  searchInp.dispatchEvent(new Event('input', {bubbles: true}));
+  await sleep(150);
+  ok('clearing search restores all comments', !byAuthor('dave')?.classList.contains('rf-c-hidden'));
+  acc.toggle(p1, {comments: true}); await sleep(700);
+  ok('hiding comments removes OP only and search controls', !acc.panel(p1)?.querySelector('.rf-acc-op') && !acc.panel(p1)?.querySelector('.rf-acc-search'));
+
+  // 19. Inline commenting (top-level, reply, server error, locked thread) on a fresh post
+  await reset();
+  const cmtId = `cmt${Date.now()}`;
+  const cmtArt = document.createElement('article');
+  cmtArt.innerHTML = `<shreddit-post id="t3_${cmtId}" post-type="text" view-context="SubredditFeed" permalink="/r/test/comments/${cmtId}/x/"><a slot="title" href="#">comment test</a></shreddit-post>`;
+  p1.closest('article').after(cmtArt);
+  const cmtPost = cmtArt.firstElementChild;
+  const cmtBox = () => acc.panel(cmtPost)?.querySelector('.rf-acc-comments');
+  const cmtTop = () => [...(cmtBox()?.querySelectorAll(':scope > .rf-c:not(.rf-c-moreitem)') || [])];
+  const cmtByAuthor = name => [...(cmtBox()?.querySelectorAll('.rf-c') || [])].find(c => c.querySelector(':scope > .rf-c-head .rf-c-author')?.textContent === name);
+  acc.toggle(cmtPost, {comments: true});
+  await until(() => !!cmtBox()?.querySelector('.rf-compose-root'));
+  window.__commentPosts.length = 0;
+  window.__mockLoggedOut = false;
+  window.__mockCommentError = '';
+  const rootForm = cmtBox().querySelector('.rf-compose-root');
+  const rootTa = rootForm.querySelector('.rf-compose-input');
+  rootTa.focus();
+  rootTa.value = 'Hello from inline!';
+  rootForm.querySelector('[data-rf="compose-submit"]').click();
+  ok('top-level inline comment posts and renders at top', await until(() => !!cmtByAuthor('test_user')) && cmtTop()[0] === cmtByAuthor('test_user'));
+  const posted0 = window.__commentPosts[0];
+  ok('POST /api/comment sent modhash and linkId', posted0?.method === 'POST' && /thing_id=t3_abc123/.test(posted0.body) && /uh=mh_test_123/.test(posted0.body) && /text=Hello\+from\+inline%21/.test(posted0.body), posted0);
+
+  const daveBefore = Number(cmtByAuthor('dave').dataset.count);
+  cmtByAuthor('dave').querySelector('[data-rf="reply"]').click();
+  const replyForm = cmtByAuthor('dave').querySelector('.rf-compose-reply');
+  ok('clicking Reply opens nested composer', !!replyForm);
+  replyForm.querySelector('.rf-compose-input').value = 'Nested inline reply';
+  replyForm.querySelector('[data-rf="compose-submit"]').click();
+  ok('reply renders under parent, updates count, and closes composer',
+    await until(() => !replyForm.isConnected && cmtByAuthor('dave').querySelector('.rf-c-kids .rf-c-author')?.textContent === 'test_user') &&
+    Number(cmtByAuthor('dave').dataset.count) === daveBefore + 1);
+
+  window.__mockCommentError = 'you are doing that too much';
+  rootTa.value = 'Keep my text';
+  rootForm.querySelector('[data-rf="compose-submit"]').click();
+  const errEl = rootForm.querySelector('.rf-compose-err');
+  ok('comment error is shown and preserves typed text', await until(() => !errEl.hidden && /too much/.test(errEl.textContent)) && rootTa.value === 'Keep my text', errEl.textContent);
+  window.__mockCommentError = '';
+
+  // Web /api/comment response shape (no created_utc/author/body_html/name, entity-encoded contentHTML)
+  window.__mockWebComment = true;
+  rootTa.value = 'Web endpoint reply';
+  rootForm.querySelector('[data-rf="compose-submit"]').click();
+  ok('web /api/comment shape renders without Invalid time value',
+    await until(() => /Web endpoint reply/.test(cmtTop()[0]?.querySelector('.rf-c-body')?.textContent || '')) &&
+    errEl.hidden &&
+    cmtTop()[0]?.querySelector('.rf-c-author')?.textContent === 'test_user' &&
+    !!cmtTop()[0]?.querySelector('a.rf-c-time > time[datetime]') &&
+    !!cmtTop()[0]?.querySelector('[data-rf="reply"]'),
+    {err: errEl.textContent, body: cmtTop()[0]?.querySelector('.rf-c-body')?.textContent});
+  window.__mockWebComment = false;
+  acc.toggle(cmtPost); await sleep(700); cmtArt.remove();
+
+  // Locked thread
+  await reset();
+  window.__mockLocked = true;
+  const lockArt = document.createElement('article');
+  lockArt.innerHTML = `<shreddit-post id="t3_lck${Date.now()}" post-type="text" view-context="SubredditFeed" permalink="/r/test/comments/lck${Date.now()}/x/"><a slot="title" href="#">locked</a></shreddit-post>`;
+  p1.closest('article').after(lockArt);
+  const lockPost = lockArt.firstElementChild;
+  acc.toggle(lockPost, {comments: true});
+  await until(() => !!acc.panel(lockPost)?.querySelector('.rf-acc-comments'));
+  ok('locked thread shows notice and no composers or reply buttons',
+    /locked/i.test(acc.panel(lockPost).querySelector('.rf-compose-note')?.textContent || '') &&
+    !acc.panel(lockPost).querySelector('.rf-compose') &&
+    !acc.panel(lockPost).querySelector('[data-rf="reply"]'));
+  acc.toggle(lockPost); await sleep(700); lockArt.remove();
+  window.__mockLocked = false;
+
+  // 0-comment text post with autoComments off: shows Comment button and opens composer
+  await reset();
+  window.__mockZeroComments = true;
+  const zArt = document.createElement('article');
+  zArt.innerHTML = `<shreddit-post id="t3_zero${Date.now()}" post-type="text" view-context="SubredditFeed" permalink="/r/test/comments/zero${Date.now()}/x/"><a slot="title" href="#">zero comments</a></shreddit-post>`;
+  p1.closest('article').after(zArt);
+  const zPost = zArt.firstElementChild;
+  acc.toggle(zPost);
+  await until(() => !!acc.panel(zPost)?.querySelector('[data-rf="comments"]'));
+  const zBtn = acc.panel(zPost).querySelector('[data-rf="comments"]');
+  ok('0-comment text post shows Comment button when autoComments is off', zBtn?.textContent === '💬 Comment', zBtn?.textContent);
+  zBtn.click();
+  ok('clicking Comment on 0-comment post opens root composer', await until(() => !!acc.panel(zPost)?.querySelector('.rf-compose-root')));
+  acc.panel(zPost).querySelector('[data-rf="hide-comments"]').click();
+  await until(() => !!acc.panel(zPost)?.querySelector('[data-rf="comments"]'));
+  ok('hiding comments on 0-comment post restores Comment button', acc.panel(zPost).querySelector('[data-rf="comments"]')?.textContent === '💬 Comment');
+  acc.toggle(zPost); await sleep(700); zArt.remove();
+  window.__mockZeroComments = false;
+
+  // 20. Inline comment media_metadata
+  window.__mockCommentMedia = true;
+  const medArt = document.createElement('article');
+  medArt.innerHTML = `<shreddit-post id="t3_med${Date.now()}" post-type="text" view-context="SubredditFeed" permalink="/r/test/comments/med${Date.now()}/x/"><a slot="title" href="#">media</a></shreddit-post>`;
+  p1.closest('article').after(medArt);
+  const medPost = medArt.firstElementChild;
+  acc.toggle(medPost, {comments: true});
+  await until(() => !!acc.panel(medPost)?.querySelector('.rf-c-media img'));
+  const medFig = acc.panel(medPost).querySelector('.rf-c-media');
+  ok('comment media_metadata renders image thumbnail', medFig?.querySelector('img')?.src === 'https://i.redd.it/sample_img1.png');
+  medFig.querySelector('img').click();
+  ok('clicking comment media toggles full-size view', medFig.classList.contains('rf-c-media-full'));
+  acc.toggle(medPost); await sleep(700); medArt.remove();
+  window.__mockCommentMedia = false;
+
+  // 21. Crosspost parent selftext
+  window.__mockCrosspost = true;
+  const xpArt = document.createElement('article');
+  xpArt.innerHTML = `<shreddit-post id="t3_xp${Date.now()}" post-type="text" view-context="SubredditFeed" permalink="/r/test/comments/xp${Date.now()}/x/"><a slot="title" href="#">xp</a></shreddit-post>`;
+  p1.closest('article').after(xpArt);
+  const xpPost = xpArt.firstElementChild;
+  acc.toggle(xpPost);
+  await until(() => !!acc.panel(xpPost)?.querySelector('.rf-acc-xpost'));
+  ok('crosspost renders parent selftext', /r\/origsub/.test(acc.panel(xpPost).querySelector('.rf-acc-xpost').textContent) && /Original crosspost body text/.test(acc.panel(xpPost).textContent));
+  acc.toggle(xpPost); await sleep(700); xpArt.remove();
+  window.__mockCrosspost = false;
+
+  // 22. Single-open accordion mode
+  await set({singleAccordion: true});
+  const vidPost = document.getElementById('t3_vid1');
+  acc.toggle(p1);
+  await until(() => acc.isOpen(p1));
+  acc.toggle(vidPost);
+  await until(() => acc.isOpen(vidPost));
+  await sleep(100);
+  ok('singleAccordion collapses first post when second opens', !acc.isOpen(p1) && acc.isOpen(vidPost));
+  await set({singleAccordion: false});
 
   await reset();
   await set({commentSort: 'confidence'});

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Reddit Flex",
-  "version": "3.0.4",
+  "version": "3.1.0",
   "description": "Resize Reddit's feed column, stretch and float video players, and expand posts and comments inline.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "downloads"],
@@ -25,8 +25,13 @@
   "content_scripts": [
     {
       "matches": ["https://www.reddit.com/*", "https://reddit.com/*", "https://sh.reddit.com/*"],
-      "js": ["settings.js", "layout.js", "media.js", "accordion.js", "video.js", "filters.js", "read.js", "clutter.js", "polish.js", "keyboard.js"],
+      "js": ["boot.js"],
       "css": ["content.css"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.reddit.com/*", "https://reddit.com/*", "https://sh.reddit.com/*"],
+      "js": ["settings.js", "layout.js", "media.js", "accordion.js", "video.js", "filters.js", "read.js", "clutter.js", "polish.js", "keyboard.js"],
       "run_at": "document_idle"
     }
   ]

@@ -150,6 +150,53 @@ window.__popupTest = async () => {
   await chrome.storage.local.set({redditFlex: {...(await stored()), feedPosition: 'right'}}); await sleep(50);
   ok('...and a change from elsewhere shows up', $('feedPosition').value === 'right', $('feedPosition').value);
 
+  // Tab navigation
+  ok('starts on Layout tab', !$('panel-layout').hidden && $('panel-filters').hidden && $('tab-layout').getAttribute('aria-selected') === 'true');
+  $('tab-filters').click();
+  ok('clicking Filters tab switches panel', $('panel-layout').hidden && !$('panel-filters').hidden && $('tab-filters').getAttribute('aria-selected') === 'true');
+  $('tab-media').click();
+  ok('clicking Media & Posts tab switches panel', !$('panel-media').hidden && $('panel-filters').hidden);
+  $('tab-general').click();
+  ok('clicking General tab switches panel', !$('panel-general').hidden && $('panel-media').hidden);
+  $('tab-layout').click();
+
+  // New toggles
+  const newToggles = ['autoFloat', 'rememberVolume', 'singleAccordion', 'pauseFilters', 'hideNsfw', 'hideSpoiler', 'hideRead'];
+  ok('new toggles start off', newToggles.every(id => $(id) && !$(id).checked));
+  for (const id of newToggles) {
+    $(id).click(); await sleep(30);
+    ok(`${id} saves`, (await stored())[id] === true, (await stored())[id]);
+    $(id).click(); await sleep(30);
+  }
+
+  // Flair and domain filter lists
+  type($('filterFlairs'), '  Meme \nr/news:Politics\n/(/');
+  $('filterFlairs').dispatchEvent(new Event('change', {bubbles: true}));
+  $('filterFlairs').blur(); await sleep(50);
+  ok('filterFlairs saves trimmed and flags bad regex', JSON.stringify((await stored()).filterFlairs) === '["Meme","r/news:Politics","/(/"]' && !$('filterFlairsWarn').hidden);
+  type($('filterFlairs'), 'Meme'); $('filterFlairs').dispatchEvent(new Event('change', {bubbles: true})); $('filterFlairs').blur(); await sleep(50);
+  ok('filterFlairs warning clears when fixed', $('filterFlairsWarn').hidden);
+
+  type($('filterDomains'), 'x.com\ntiktok.com');
+  $('filterDomains').dispatchEvent(new Event('change', {bubbles: true}));
+  $('filterDomains').blur(); await sleep(50);
+  ok('filterDomains saves', JSON.stringify((await stored()).filterDomains) === '["x.com","tiktok.com"]');
+
+  // Per-subreddit width chips
+  await chrome.storage.local.set({redditFlex: {...(await stored()), subWidths: {photography: 1400}}}); await sleep(50);
+  const chip = document.querySelector('.sub-chip[data-sub="photography"]');
+  ok('per-subreddit width chip renders', !!chip && /r\/photography · 1400px/.test(chip.textContent));
+  chip?.click(); await sleep(50);
+  ok('clicking chip removes subreddit override', !Object.hasOwn((await stored()).subWidths || {}, 'photography'));
+
+  // JSON export / import
+  ok('applyImport rejects invalid JSON without changing settings', !window.RedditFlexPopup.applyImport('{bad') && !$('backupMsg').hidden);
+  const imported = window.RedditFlexPopup.applyImport(JSON.stringify({redditFlex: {...(await stored()), width: 1320, hideNsfw: true}}));
+  await sleep(50);
+  ok('applyImport applies valid JSON settings', imported && (await stored()).width === 1320 && (await stored()).hideNsfw === true);
+
+  $('resetAll').click();
+  ok('first Reset all click arms confirmation without wiping', $('resetAll').textContent === 'Confirm reset?' && (await stored()).width === 1320);
   $('resetAll').click(); await sleep(50);
   ok('Reset all centers the feed again', $('feedPosition').value === 'center' && (await stored()).feedPosition === 'center');
   ok('Reset all turns per-page widths off and resets them', (await stored()).widthPerPage === false && Object.values((await stored()).widths).every(w => w === 900));
